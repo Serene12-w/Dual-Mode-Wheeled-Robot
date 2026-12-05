@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.venv/
+setup/*_log.txt
+00_Shared/model/verify/
