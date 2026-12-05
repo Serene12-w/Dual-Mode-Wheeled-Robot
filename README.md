@@ -1,4 +1,4 @@
-# ME 139 V2 Dual-Mode Wheeled Robot
+# ME 139/239 V2 Dual-Mode Wheeled Robot
 
 A University of California, Berkeley ME 139 course project on a two-wheel, five-link robot for upright driving, hanging-mode travel, and sequential stair climbing. One body-and-leg assembly supports both balance modes: the robot balances above the wheel axle while upright, rotates into a stable hanging posture, then uses its inverted body as a third support while stepping onto stairs.
 
