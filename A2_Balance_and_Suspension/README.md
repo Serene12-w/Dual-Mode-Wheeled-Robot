@@ -1,418 +1,234 @@
-# A2　倒立平衡与主动吸振
+# A2 — Upright Balance and Active Suspension
 
-负责人：____
+A2 develops the wheel-balance and active-leg controllers for upright travel. The wheel loop stabilizes body pitch and tracks speed; the two five-bar legs reduce vertical vibration, help control roll, and protect the suspension stroke. All results below are from simulation.
 
-**目标**：倒立模式下站稳、按指令加减速；过起伏路面时，用腿把机身的振动吸掉。
+## Scope
 
-先读总 README 的 2.4 节（为什么倒立要控制）、4.4 节（简化模型）和 5.3 节（状态和符号约定）。
+The upright robot behaves as a wheel-driven inverted pendulum. The center of mass is above the axle, and the linearized upright model has an open-loop divergent mode of about `+7.0 s⁻¹`. The robot is underactuated: the wheel motors provide one total drive torque for the coupled pitch and translation dynamics.
 
-## 背景知识
+A2 addresses two control problems:
 
-### 状态空间与 LQR
-
-**状态空间**：用一组数描述此刻机器人的全部状态。轮式倒立摆就是 4 个数：
-
-$$s=[x,\ \theta,\ \dot x,\ \dot\theta]\quad(\text{轮轴位置、摆角，以及它们的速度})$$
-
-在平衡点附近线性化后满足 $\dot s=As+B\tau$。A 描述不控制时它会怎么变，B 描述轮子力矩能怎么影响它。
-
-**LQR（线性二次型调节器）**：控制律是
-
-$$\tau=-K\,s\qquad(\text{4 个状态各乘一个增益再相加})$$
-
-K 不用手调。你只要写清楚"在乎什么"，LQR 会算出让下面这个代价最小的 K：
-
-$$J=\int_0^\infty\big(s^TQ\,s+R\,\tau^2\big)\,dt$$
-
-- Q 大：更在乎状态误差（倾角、位置），控制器更快、更猛。
-- R 大：更在乎省力，控制器更温和、力矩更小。
-
-K 由 Riccati 方程算出，Python 里是 `scipy.linalg.solve_continuous_are(A, B, Q, R)`，再取 K = R⁻¹BᵀP。
-
-![LQR 的取舍](../README/figures/C2_LQR_Tradeoff.png)
-
-上图是站姿被推歪 8° 的仿真（简化模型）。红线 Q 大、R 小，回正得快，但力矩一下冲到约 20 N·m，超过 AK80-9 的额定值；蓝线 R 大，慢一点，但力矩只要约 6 N·m。中间那张图里，机器人向前倒时轮子会先往前追到重心下面，再慢慢回到原点。这是轮式倒立摆的典型动作，和人用手顶扫帚时手跟着扫帚走是一个道理。
-
-### 增益调度
-
-LQR 是在某一个腿长下线性化算出来的。腿长变了（站姿 d = 0.266 m，紧凑 0.089 m），模型参数也变了，增益要跟着换。做法是在几个腿长下各算一组 K，运行时按当前腿长插值。
-
-### 阻抗控制与天棚阻尼
-
-**阻抗控制**：不直接命令腿"到某个位置"，而是命令腿表现得像一根弹簧加一个阻尼器：
-
-$$F=k\,(l_0-l)-c\,\dot l$$
-
-腿被压缩就往回推，压得越快阻力越大。k 和 c 都是软件参数，可以随时调，普通悬架做不到这一点。
-
-**天棚阻尼（skyhook）**：普通阻尼器按悬挂的伸缩速度耗能，所以地面的颠簸会通过阻尼器本身传上去。天棚阻尼想象机身用一根阻尼器挂在"天上"的固定点，阻尼只按机身自己的绝对速度算：
-
-$$F=k\,(l_0-l)-c_{sky}\,\dot z_{\text{机身}}$$
-
-这种悬架在现实中造不出来，但用主动控制的腿可以实现。
-
-![悬挂传递率](../README/figures/C8_Suspension_Transmissibility.png)
-
-传递率 = 机身振幅 / 地面振幅，越低说明颠簸隔离得越好。
-
-- 被动悬架（灰）在固有频率 2 Hz 附近会放大颠簸（> 1），高频衰减得也慢。
-- 天棚阻尼（蓝）全程不放大。10 m/s 碾过起伏时振动在 5–20 Hz，这一段比被动悬架低约 2–5 倍。
-
-## 控制结构：两个基本解耦的回路
-
-| 回路 | 管什么 | 方法 |
+| Loop | Main objective | Controller |
 |---|---|---|
-| 轮子回路 | 俯仰平衡、前进速度 | LQR，状态 [x, θ, ẋ, θ̇]，按腿长做增益调度；加减速时加上达朗贝尔前倾角和前馈力矩 |
-| 腿回路 | 机身上下振动、左右横滚 | 阻抗控制（虚拟弹簧 + 阻尼）+ 重力前馈 + 天棚阻尼；用左右腿长差控制横滚 |
+| Wheel drive | Upright balance, axle position, and speed | Four-state gain-scheduled LQR; cascaded PI–PD comparison |
+| Active legs | Vertical vibration isolation and roll response | IMU-based leg feedback, impedance, and skyhook damping |
 
-**轮子回路为什么用 LQR，不用 PID**
+The shared robot model, parameters, and simulation interface live under `00_Shared/`. A2 uses the full 3D MuJoCo model for validation and a four-state wheel-pendulum model for LQR design and sensitivity studies.
 
-- 轮子回路是欠驱动的：只有一个力矩，却要同时管倾角和位置、速度。如果 PID 只管倾角，车会越跑越远（闭环有极点在 0）。用 PID 就必须做成串级：外环把速度误差变成期望倾角，内环把倾角误差变成力矩。各环增益只能试凑，环与环之间还会互相影响。
-- LQR 一次用上全部状态，增益由模型和 Q、R 求解，适合把倾角、位置、速度和角速度放进同一个反馈律。轮子回路用串级 PI–PD 作对照；现有结果只比较了指定仿真工况，不据此声称 LQR 普遍优于 PI–PD。
-- 连续时间、单输入、理想全状态反馈 LQR 有至少 60° 的输入回路相位裕度结论；该结论不等于离散采样、模型误差、时延和力矩饱和下整机稳定性的保证。[Zhang 与 Fu 对该裕度结论的适用性作了进一步讨论](https://www.eng.newcastle.edu.au/~mf140/home/Papers/LQR_revisit.pdf)。本项目用 2 ms 离散增益并限幅轮矩，因此同时查看离散闭环极点和 MuJoCo 扰动结果。
-- LQR 相当于多变量的 PD，没有积分项。遇到坡道这类持续扰动、出现稳态误差时，再加上速度误差的积分（LQI）。
+## Wheel balance and speed control
 
-**腿回路不要加积分**
+### Four-state LQR
 
-- 阻抗控制本身就是 PD 形式：虚拟弹簧相当于 P，阻尼相当于 D。加积分项的话，它会把路面起伏当成误差去"纠正"，正好和吸振的目的相反。
-- 天棚阻尼是对 D 项的改进：阻尼力按机身相对惯性系的速度算，不按悬挂的伸缩速度算。
-- 可选的扩展：主动悬挂也可以用 LQR 设计（四分之一车模型，罚车身加速度、悬挂行程和轮胎变形），和天棚阻尼做对比。
+The balance state is
 
-## 参考值（简化模型上算的，用来核对）
+`s = [x, θ, ẋ, θ̇]`
 
-- 站姿 LQR 的基线为 `Q = diag(1, 100, 1, 1)`、`R = 1`。一种可复现的尺度解释是：`x = 1 m`、`θ = 0.1 rad`、`ẋ = 1 m/s`、`θ̇ = 1 rad/s` 各产生 1 的状态代价，`τ = 1 N·m` 产生 1 的输入代价；因此 `qθ = 100` 表示更重视小角度倾斜。它是一个可调的工程权衡，不是由 LQR 理论唯一推出的数值。连续 CARE 的核对增益为 `K = [−1.000, −39.78, −4.089, −6.088]`（`τ = −K·s`），闭环极点 `−7.43 ± 1.35j` 和 `−0.28 ± 0.26j`。慢的那对说明绝对位置回得慢（时间常数约 3.6 s）；提高 `q_x` 会优先加快位置回正。
-- 速度跟踪写成 τ = τ_ff − K·(s − s_ref)，s_ref = [x_ref, θ_ref, v_ref, 0]。匀加速 a 时，由达朗贝尔原理求出的平衡点：
-  - a = 0.5 m/s²：θ_ref = 9.9°，τ_ff = 2.92 N·m；
-  - a = 1.0 m/s²：θ_ref = 19.8°，τ_ff = 5.83 N·m。
-  - 以 1.5 m/s、0.5 m/s² 为例：不加 θ_ref 和前馈时最大位置误差 1.9 m，加上以后 0.25 m。
-- 加速度主要受前倾角限制：站姿每 1 m/s² 要前倾约 20°；收腿时更多，0.5 m/s² 就要约 24°。腿伸得越长（d 越大），需要的前倾越小。
-- 主动悬挂：按 2 Hz 选虚拟弹簧，k ≈ 726 N/m（单腿簧载质量约 4.6 kg）。必须加重力前馈 τ_ff = J_vᵀ·[0, m·g/2]，否则静止时就要下沉约 62 mm，超过 ±60 mm 的行程。
-- 关节转子折算惯量 0.0081 kg·m²，比一根上杆绕髋关节的惯量大约 5 倍，悬挂做快速动作时要算进去。
+where `x` is axle position and `θ` is body pitch. Around each leg height, the simplified model is linearized as `ṡ = As + Bτ`, where `τ` is the total wheel torque.
 
-## 首轮计算结果（简化模型，待全模型复核）
-
-下面的控制结果用于把模型、符号和调参方法先跑通，不代表 A2 最终验收。质量、轮子惯量和各姿态的 `d`、`I_p` 取自 `00_Shared/Robot_Parameters_V2.json`；轮子合力矩正方向、状态顺序按总 README 5.3 节。全模型已在 `00_Shared/model/` 和 `v2sim.py` 中提供，可以并行开始下一阶段验证。
-
-### 模型线性化与符号核对
-
-在站姿 `d = 0.266478 m`、`I_p = 0.146899 kg·m²` 处，令 `θ = 0`、`θ̇ = 0`，简化模型的线性化为：
-
-$$
-\dot{s}=As+B\tau,\quad
-A=\begin{bmatrix}0&0&1&0\\0&0&0&1\\0&-6.1878&0&0\\0&49.0217&0&0\end{bmatrix},\quad
-B=\begin{bmatrix}0\\0\\0.53665\\-2.89316\end{bmatrix}.
-$$
-
-开环不稳定极点为 `+7.0016 s⁻¹`，与 JSON 中的 `stand.natural_rate_per_s = 7.00155` 一致。正轮矩使轮轴向前加速（`ẍ = +0.53665 τ`），同时使正向前倾角减小（`θ̈ = −2.89316 τ`）；这与总 README 的状态定义一致。控制器仍按 `τ = −K(s − s_ref) + τ_ff` 实现，因此这里列出的 `K` 分量为负数。
-
-### LQR 增益调度初稿
-
-在紧凑和站姿之间取 5 个等间隔 `d` 点；中间点的 `I_p` 按两端值线性插值。这里的 `d` 是摆质心到轮轴的距离，不是腿的几何行程。每个点使用连续时间 CARE，`Q = diag(1, 100, 1, 1)`、`R = 1`，状态次序为 `[x, θ, ẋ, θ̇]`：
-
-| `d` (m) | `I_p` (kg·m²) | `K = [K_x, K_θ, K_ẋ, K_θ̇]` | 闭环最慢极点实部 (s⁻¹) |
-|---:|---:|---|---:|
-| 0.089260 | 0.133421 | [−1.000, −20.595, −4.830, −3.011] | −0.228 |
-| 0.133565 | 0.136791 | [−1.000, −25.805, −4.421, −3.658] | −0.254 |
-| 0.177869 | 0.140160 | [−1.000, −30.770, −4.236, −4.404] | −0.268 |
-| 0.222174 | 0.143529 | [−1.000, −35.430, −4.141, −5.221] | −0.277 |
-| 0.266478 | 0.146899 | [−1.000, −39.775, −4.089, −6.088] | −0.282 |
-
-以下 `P` 是同一连续 CARE 求得的 Riccati 矩阵，行列顺序均为 `[x, θ, ẋ, θ̇]`。它们与上表的 `K` 一一对应，供后续插值方法核对；这组简化模型的 `K/P` 不是交给 A3 的最终全模型数据。
+The nonlinear four-state study holds the leg geometry fixed at one operating point. It reflects wheel inertia into the translating mass and models the pitch/translation coupling with a two-coordinate mass matrix:
 
 ```text
-d = 0.089260
-P = [[ 4.8297,  3.0114, 11.1631,  0.9114],
-     [ 3.0114, 35.6079, 13.6329,  4.0343],
-     [11.1631, 13.6329, 51.4296,  4.2324],
-     [ 0.9114,  4.0343,  4.2324,  0.7425]]
+m_eff = m_w + I_w/r² + m_p                 J_p = I_p + m_p d²
 
-d = 0.133565
-P = [[ 4.4207,  3.6582,  9.2714,  1.0640],
-     [ 3.6582, 50.2575, 15.1078,  6.1911],
-     [ 9.2714, 15.1078, 38.8452,  4.5007],
-     [ 1.0640,  6.1911,  4.5007,  1.1015]]
+M(θ) = [[m_eff,       m_p d cos(θ)],
+        [m_p d cos(θ), J_p          ]]
 
-d = 0.177869
-P = [[ 4.2363,  4.4041,  8.4729,  1.2759],
-     [ 4.4041, 69.1836, 17.3811,  9.1982],
-     [ 8.4729, 17.3811, 33.8459,  5.1521],
-     [ 1.2759,  9.1982,  5.1521,  1.6457]]
-
-d = 0.222174
-P = [[ 4.1412,  5.2213,  8.0747,  1.5255],
-     [ 5.2213, 92.1178, 20.0969, 13.1310],
-     [ 8.0747, 20.0969, 31.3891,  6.0019],
-     [ 1.5255, 13.1310,  6.0019,  2.4028]]
-
-d = 0.266478
-P = [[  4.0887,   6.0877,  7.8586,  1.8033],
-     [  6.0877, 118.6967, 23.0874, 18.0303],
-     [  7.8586,  23.0874, 30.0358,  6.9845],
-     [  1.8033,  18.0303,  6.9845,  3.3997]]
+M(θ) [ẍ, θ̈]ᵀ = [τ/r + m_p d sin(θ) θ̇² + F_push,
+                  m_p g d sin(θ) − τ + d cos(θ) F_push]ᵀ
 ```
 
-### 速度前馈与加速度限制
+Here `d` is the center-of-mass distance above the axle, not geometric leg stroke. The model uses `d` and pitch inertia from `00_Shared/Robot_Parameters_V2.json`; intermediate inertias between compact and stand poses are linearly interpolated. It retains nonlinear pitch terms, but omits changing leg dynamics, wheel slip, friction, motor dynamics, and sensor noise. The RK4 study uses a 2 ms step.
 
-设 `a_r = v̇_ref`、`a_m = m_w + I_w/r² + m_p`。匀加速且 `θ̈ = θ̇ = 0` 时：
-
-$$
-\tau_{ff}=r a_m a_r,\qquad
-\theta_{ff}=\tan^{-1}(a_r/g)+\sin^{-1}\!\left(\frac{\tau_{ff}}{m_p g d\sqrt{1+(a_r/g)^2}}\right).
-$$
-
-站姿下 `a_r = 0.5 m/s²` 对应 `τ_ff = 2.916 N·m`、`θ_ff = 9.87°`；`a_r = 1.0 m/s²` 对应 `5.832 N·m`、`19.77°`。若把俯仰参考限制在 `±12°`，估算的匀加速上限约为：站姿 `0.608 m/s²`，紧凑姿态 `0.253 m/s²`。因此总 README 建议的 `≤ 0.5 m/s²` 只适用于接近站姿的倒立行驶；腿收短时要进一步降加速度。
-
-### LQR 与串级 PI–PD 对比
-
-这是用于选基线的一次名义参数计算：站姿简化非线性方程，`dt = 2 ms`、RK4、仿真 8 s；速度从 0 按 `0.5 m/s²` 加到 `1.5 m/s` 后保持。`t = 2.0–2.1 s` 在摆质心处施加向前 `30 N`，即 `3 N·s` 冲量；两种控制器使用相同的 `τ_ff`，轮子合力矩限幅 `±18 N·m` 并由左右轮均分。模型未包含电机转速包络、摩擦、打滑和传感器噪声。
-
-- **LQR**：连续 CARE 增益，`Q = diag(1, 100, 1, 1)`、`R = 1`，按 `τ = τ_ff − K(s − s_ref)`。
-- **串级 PI–PD**：内环 `τ = τ_ff + K_pθ(θ − θ_ref) + K_dθ θ̇`，取 `K_pθ = 39.775 N·m/rad`、`K_dθ = 6.088 N·m·s/rad`；外环 `θ_ref = θ_ff + 0.20 e_v + 0.01∫e_v dt`，角度限幅 `±12°` 并做积分抗饱和。两种方法的目标速度和前馈相同。
-
-| 指标 | LQR | 串级 PI–PD |
-|---|---:|---:|
-| `t = 3–8 s` 速度误差 RMS | 0.123 m/s | 0.075 m/s |
-| `t = 7–8 s` 速度误差 RMS | 0.056 m/s | 0.011 m/s |
-| 全程最大俯仰角 | 12.30° | 11.72° |
-| 合轮矩峰值（每轮均分） | 6.57 N·m（3.28/轮） | 6.75 N·m（3.37/轮） |
-| 结束时速度误差 | 0.062 m/s | 0.011 m/s |
-
-在这组调参和这条速度轨迹下，串级 PI–PD 的末段速度误差更小；两者力矩均低于连续额定合力矩 `18 N·m`。LQR 在推扰与加速叠加时的峰值俯仰略高于 `12°`，说明验收时应把推扰和加速分别报告。这只是一个调参点，不代表哪种方法普遍更好。
-
-### Q/R 权重敏感性
-
-`code/sweep_lqr_weights.py` 用 `make_gains.py` 相同的二阶离散化和离散 Riccati 方程，在站姿简化模型上扫描 `qθ ∈ {25, 50, 100, 200, 400}`、`R ∈ {0.25, 0.5, 1, 2, 4}`。每个点复用上面的 8 s 加速跟踪与 `3 N·s` 推扰工况，输出峰值倾角、速度误差、位置误差、轮矩峰值及离散闭环极点模到 `results/A2_lqr_weight_sweep.json`。从仓库根目录运行：
+At the stand pose (`d = 0.266478 m`, `I_p = 0.146899 kg·m²`), linearization about `θ = θ̇ = 0` gives:
 
 ```text
-python A2_Balance_and_Suspension/code/sweep_lqr_weights.py
+A = [[0, 0,  1, 0],
+     [0, 0,  0, 1],
+     [0, -6.1878, 0, 0],
+     [0, 49.0217, 0, 0]]
+B = [0, 0, 0.53665, -2.89316]ᵀ
 ```
 
-固定 `R = 1` 时的扫描结果：
+The open-loop unstable pole is `+7.0016 s⁻¹`. With the project’s sign convention, positive wheel torque accelerates the axle forward and reduces positive forward pitch.
 
-| `qθ` | 峰值俯仰 (°) | 速度误差 RMS (m/s) | 位置误差 RMS (m) | 轮矩峰值 (N·m) |
+The controller uses five precomputed discrete LQR gains across the compact-to-upright leg-height range. It interpolates between nodes from the measured leg height at a 2 ms (500 Hz) control period:
+
+`τ = clip(τ_ff − K(z)(s − s_ref), −18, 18) N·m`
+
+Acceleration feedforward sets both the steady wheel torque and the forward pitch reference. At the stand pose, the simplified model predicts that `0.5 m/s²` acceleration requires about `2.92 N·m` and `9.9°` of forward pitch.
+
+The speed reference uses `s_ref = [x_ref, θ_ref, v_ref, 0]`. Under constant acceleration `a`, the feedforward values are computed from the reduced model as:
+
+```text
+m_a = m_w + I_w/r² + m_p
+τ_ff = r m_a a
+θ_ff = atan(a/g) + asin(τ_ff / (m_p g d √(1 + (a/g)²)))
+```
+
+This predicts `τ_ff = 2.916 N·m`, `θ_ff = 9.87°` at `0.5 m/s²` in the stand pose. If the pitch reference is limited to `±12°`, the reduced model estimates a constant-acceleration limit of about `0.608 m/s²` at stand and `0.253 m/s²` in the compact pose.
+
+The LQR is used because pitch and translation are coupled through the same wheel input. A single full-state feedback law accounts for axle position, pitch, and both rates. A cascaded PI–PD controller provides a comparison baseline. In one nominal simplified-model comparison, the PI–PD controller had lower late-run speed error; the results do not establish that either controller is universally better.
+
+### Why these weights?
+
+The current baseline is `Q = diag(1, 100, 1, 1)` and `R = 1`. Pitch has the largest finite state weight because keeping the body upright is the primary objective. Position, linear velocity, and pitch rate remain in the cost, while `R` penalizes wheel-torque use. Since these state variables have different units, the numerical weights also encode the chosen scales: a `0.1 rad` pitch error contributes the same state cost as a `1 m` position error, `1 m/s` linear-speed error, or `1 rad/s` pitch-rate error.
+
+The value is an engineering choice rather than a unique result from LQR theory. `code/sweep_lqr_weights.py` evaluates 25 combinations of pitch weight and torque weight in the stand-pose nonlinear model, using the same 8 s acceleration-and-push scenario. The generated data are in `results/A2_lqr_weight_sweep.json`.
+
+Each sweep case accelerates from rest at `0.5 m/s²` to `1.5 m/s`, applies a forward `30 N` force for `0.1 s` at `t = 2 s` (`3 N·s` impulse), then holds speed. The total wheel torque is clipped to `±18 N·m`. This is a nominal stand-pose study, not a test of all five leg heights or of motor-speed limits, friction, slip, or sensor noise.
+
+At fixed `R = 1`, the sweep gives:
+
+| Pitch weight `qθ` | Peak pitch | Speed-error RMS | Position-error RMS | Peak wheel torque |
 |---:|---:|---:|---:|---:|
-| 25 | 12.460 | 0.126 | 0.315 | 6.53 |
-| 50 | 12.411 | 0.125 | 0.317 | 6.54 |
-| 100 | 12.327 | 0.123 | 0.320 | 6.56 |
-| 200 | 12.190 | 0.121 | 0.325 | 6.68 |
-| 400 | 11.994 | 0.118 | 0.334 | 7.41 |
+| 25 | 12.460° | 0.126 m/s | 0.315 m | 6.53 N·m |
+| 50 | 12.411° | 0.125 m/s | 0.317 m | 6.54 N·m |
+| 100 | 12.327° | 0.123 m/s | 0.320 m | 6.56 N·m |
+| 200 | 12.190° | 0.121 m/s | 0.325 m | 6.68 N·m |
+| 400 | 11.994° | 0.118 m/s | 0.334 m | 7.41 N·m |
 
-当前 `qθ = 100, R = 1` 是中等控制用力的基线：在这组工况里把 `qθ` 提到 400，峰值俯仰再降约 `0.33°`，轮矩峰值增加约 `0.85 N·m`，位置误差 RMS 增加约 `0.014 m`。固定 `qθ = 100` 时把 `R` 降到 `0.25`，峰值俯仰降至 `11.798°`、位置误差 RMS 降至 `0.252 m`，轮矩峰值升至 `7.48 N·m`。这些数值说明权重如何交换姿态、跟踪和用力；它们没有证明当前点是唯一最优，也只代表站姿简化模型和这条加速加扰动轨迹。全模型的多腿长抗推结果见 `results/A2_gain_schedule_push.json`，它验证当前基线，不覆盖整个权重网格。
+The current `100/1` pair is a moderate-effort baseline in this search. Raising `qθ` to 400 reduces peak pitch by about `0.33°` but increases peak torque by about `0.85 N·m`. With `qθ = 100`, reducing `R` to 0.25 lowers peak pitch to `11.798°` and raises peak torque to `7.48 N·m`. The sweep describes trade-offs within this range; it does not prove a globally optimal weight set. In the combined acceleration-and-push case, the current baseline reaches `12.327°`, so it does not meet a strict `12°` limit in that particular test.
 
-### 四分之一车悬挂对比
+### Gain schedule and validation
 
-使用 2 自由度四分之一车线性模型。每侧簧载质量 `m_s = m_p/2 = 4.604 kg`，非簧载质量 `m_u = m_w/2 = 3.203 kg`，虚拟腿刚度 `k_s = 726 N/m`（车身模态约 2 Hz）。按你确认的初稿设定，轮胎刚度暂取 `k_t = 19 kN/m`；这是由共享接触模型约 4 mm 的静态压缩反推的代理值，不是实测轮胎数据。为避免理想轮胎在共振处无阻尼，轮地阻尼暂用临界阻尼近似 `c_t = 2√(k_t(m_s + m_u)) = 770 N·s/m`。
+Each gain corresponds to a different leg height and body inertia. Interpolation avoids abrupt gain switching as the legs extend or retract. The five gain nodes were each tested in MuJoCo with a `3 N·s` push; peak pitch ranged from `2.58° to 4.52°`. These fixed-node tests do not establish stability for every possible transition between nodes.
 
-- **被动**：腿部相对阻尼比 `ζ = 0.25`，`c_p = 2ζ√(m_s k_s) = 28.9 N·s/m`。
-- **阻抗**：虚拟弹簧 `k_s = 726 N/m`，相对速度阻尼按 `ζ = 0.7` 取 `c_i = 80.9 N·s/m`，含重力前馈。
-- **天棚阻尼**：同一虚拟弹簧，阻尼力按簧载质量的绝对速度计算，取等效 `ζ = 0.7`，含重力前馈。
+The deployed schedule is discrete. `make_gains.py` forms the sampled matrices with a second-order Taylor approximation at `Δt = 0.002 s`, then solves the discrete algebraic Riccati equation:
 
-输入取 5–20 Hz 内均匀的路面位移谱，对应 10 m/s 下约 0.5–2 m 的起伏波长。表中 `G_a` 是车身加速度 RMS 与路面加速度 RMS 的比值；它是频带归一化结果，不是以 `m/s²` 表示的全车实测值。
+```text
+A_d ≈ I + AΔt + ½A²Δt²
+B_d ≈ (IΔt + ½AΔt²)B
+K = (R + B_dᵀPB_d)⁻¹ B_dᵀPA_d
+```
 
-$$
-G_a=\sqrt{\frac{\int_{5}^{20}(2\pi f)^4\lvert Z_s/Z_r\rvert^2\,df}{\int_{5}^{20}(2\pi f)^4\,df}},
-$$
+The five nodes in `gains.json` are:
 
-其中 `Z_s/Z_r` 是簧载质量与路面位移的频率响应；假设 5–20 Hz 内路面位移功率谱密度为常数。
+| COM distance `d` (m) | Pitch inertia `I_p` (kg·m²) | `K = [K_x, K_θ, K_ẋ, K_θ̇]` |
+|---:|---:|---|
+| 0.0893 | 0.1334 | [−0.982, −20.362, −4.746, −2.979] |
+| 0.1336 | 0.1368 | [−0.983, −25.537, −4.345, −3.620] |
+| 0.1779 | 0.1402 | [−0.983, −30.473, −4.166, −4.361] |
+| 0.2222 | 0.1435 | [−0.984, −35.110, −4.076, −5.173] |
+| 0.2665 | 0.1469 | [−0.985, −39.437, −4.027, −6.034] |
 
-| 控制方式 | `G_a` | 相对腿锁死的加速度 RMS 降低 |
+The full-model wheel-torque limit is the combined continuous limit of both wheel motors. Fixed-node push trials support the current schedule; scheduled stability during rapid leg motion still requires integrated testing.
+
+Flat-ground tracking results for the current full-model controller are:
+
+| Controller | Target speed | Completed | Cruise speed-error RMS | Mean absolute pitch | Peak pitch |
+|---|---:|---:|---:|---:|---:|
+| LQR | 5 m/s | Yes | 0.022 m/s | 0.61° | 11.28° |
+| Cascaded PI–PD | 5 m/s | Yes | 0.076 m/s | 0.40° | 11.20° |
+| LQR | 10 m/s | Yes | 0.022 m/s | 0.32° | 11.28° |
+
+The 5 m/s LQR run tracks speed more closely than the PI–PD baseline in this test, while the PI–PD run has slightly lower mean absolute pitch. After braking to zero, the LQR shows slow speed drift; the final 2 s speed-error RMS was 0.355 m/s, compared with 0.190 m/s for PI–PD. A separate `10 N·s` push test remained upright with an `8.04°` peak pitch.
+
+![Flat-ground speed tracking and pitch](results/A2_speed_tracking.png)
+
+The often-cited 60° phase-margin property applies to continuous-time, single-input LQR with ideal full-state feedback. A2 uses a sampled controller with torque limits; the theoretical margin is not a guarantee for the full discrete, saturated robot. See [Zhang and Fu](https://www.eng.newcastle.edu.au/~mf140/home/Papers/LQR_revisit.pdf) for a discussion of how to interpret this result.
+
+## Active leg suspension
+
+The leg controller uses IMU orientation, angular rate, acceleration, and joint encoders. It rotates measured specific force into world coordinates, removes gravity, and filters the estimated vertical body speed with a 0.5 s time constant. The controller does not use MuJoCo’s hidden body-velocity state.
+
+A virtual spring of `726 N/m`, damping ratio `0.7`, and gravity feedforward control the leg response. Skyhook damping uses estimated body velocity to oppose body motion. A stroke guard adds damping near the `±60 mm` suspension limit.
+
+The estimated vertical acceleration is rotated from the IMU frame into world coordinates and gravity is removed. Vertical speed is estimated with leaky integration, `v̂_z[k] = exp(−Δt/0.5)(v̂_z[k−1] + Δt a_z[k])`, which limits long-term drift. The vertical spring and damping forces are mapped to hip torques with the transpose of the five-bar velocity Jacobian. Roll compensation uses IMU roll and roll rate to command a differential left/right leg-height target.
+
+The software end-stop starts at 45 mm of leg-height offset, leaving 15 mm before the nominal 60 mm limit. It adds a `5,000 N/m` virtual spring and `200 N·s/m` damping against outward motion. It reduces travel but cannot guarantee that the model stays inside the hard limit during a violent transient.
+
+### Reduced quarter-car frequency model
+
+Suspension concepts are also compared with a separate two-degree-of-freedom quarter-car model. This is a frequency-response study, not the controller used by MuJoCo. Per side, the sprung mass is `m_s = m_p/2 = 4.604 kg` and the unsprung mass is `m_u = m_w/2 = 3.203 kg`. The virtual-leg stiffness is `k_s = 726 N/m`, selected for a body mode near 2 Hz. Tire stiffness `k_t = 19 kN/m` is a proxy inferred from about 4 mm static contact compression, not a measured tire property. Tire damping is approximated as critical damping, `c_t = 2√(k_t(m_s + m_u)) = 770 N·s/m`, to avoid an undamped ideal-tire resonance.
+
+| Mode | Suspension damping | Model interpretation |
+|---|---:|---|
+| Passive | `ζ = 0.25`, `c_p = 28.9 N·s/m` | Relative spring-damper |
+| Impedance | `ζ = 0.7`, `c_i = 80.9 N·s/m` | Relative damping with active spring and gravity feedforward |
+| Skyhook | Equivalent `ζ = 0.7` | Damping on sprung-mass absolute velocity |
+
+The analysis assumes uniform road-displacement power over 5–20 Hz, corresponding to roughly 0.5–2 m wavelengths at 10 m/s. It reports the normalized acceleration gain
+
+`G_a = sqrt( ∫₅²⁰ (2πf)⁴ |Z_s/Z_r|² df / ∫₅²⁰ (2πf)⁴ df )`,
+
+where `Z_s/Z_r` is sprung-mass displacement per unit road displacement. The result is a band-limited ratio, not a measured acceleration in m/s²:
+
+| Mode | `G_a` | Reduction relative to locked legs |
 |---|---:|---:|
-| 腿锁死 | 0.804 | 基准 |
-| 被动弹簧–阻尼 | 0.0673 | 91.6% |
-| 腿部阻抗 | 0.1669 | 79.2% |
-| 天棚阻尼 | 0.0200 | 97.5% |
+| Locked legs | 0.804 | Baseline |
+| Passive spring-damper | 0.0673 | 91.6% |
+| Active impedance | 0.1669 | 79.2% |
+| Skyhook | 0.0200 | 97.5% |
 
-这个线性模型中，较大的相对阻尼会把更多高频路面运动传给车身，所以本次阻抗参数不如低阻尼被动悬挂；天棚阻尼最好。无重力前馈时，静态下沉 `m_s g/k_s ≈ 62 mm`，略超 `±60 mm` 行程，因此主动腿必须补偿重力。以上结果没有电机限幅、腿行程和接触非线性，不能代替 MuJoCo 验收。
+In this linear model, relative damping transmits more high-frequency road motion to the body, so the chosen impedance parameters perform worse than the lower-damped passive case. Skyhook performs best in this comparison. Without gravity feedforward, the virtual spring would sag by `m_s g/k_s ≈ 62 mm`, slightly more than the nominal travel. The model omits actuator limits, stroke saturation, pitch coupling, and nonlinear tire contact, so these frequency results do not replace full-model tests.
 
-### MuJoCo 全模型衔接
+In the reported rough-road speed runs, skyhook reduced vertical acceleration relative to locked legs:
 
-完整模型已经存在：倒立平衡和起伏路基线可从 `00_Shared/model/verify_model.py` 的 `wip_lqr`、`t_bumps_drive` 开始。总 README 5.6 节记录的共享基线是：`3 N·s` 推扰演示最大倾角 `2.6°`；腿锁死、`1 m/s` 通过起伏路面时，竖直加速度 RMS 为 `3.56 m/s²`。这些是共享演示，不是 A2 验收结果。
+| Speed | Locked-leg RMS | Skyhook RMS | Reduction |
+|---:|---:|---:|---:|
+| 1 m/s | 3.226 m/s² | 0.329 m/s² | 89.8% |
+| 3 m/s | 6.371 m/s² | 1.058 m/s² | 83.4% |
+| 5 m/s | 11.256 m/s² | 1.298 m/s² | 88.5% |
 
-注意：`sim.linearize()` 返回完整 MuJoCo 状态的离散 `A、B`（广义坐标切空间、速度和 6 个执行器），不是上面的 `4 × 4` 轮式倒立摆模型。做全模型控制时要固定腿姿或明确纳入腿部状态，再重新算 LQR 的 `K/P`；上面的简化 `K/P` 只适合先核对符号和趋势。
+![Rough-road suspension comparison](results/A2_random_road_comparison.png)
 
-### 可运行首版与复现
+A separate matched-course comparison found that skyhook reduced vibration beyond a passive spring-damper baseline by 28%, 48%, and 52% at 1, 3, and 5 m/s, respectively. It uses more suspension travel: the 5 m/s skyhook run reached about 49 mm, within the 60 mm limit.
 
-`code/wip_study.py` 从共享 JSON 读取参数，生成 5 个腿长对应的简化模型 `K/P`、LQR 与串级 PI–PD 的速度跟踪结果，以及四分之一车悬挂频带对比。`code/mujoco_study.py` 用现有 `V2Sim` 跑完整模型的站姿抗推、腿锁死起伏路和腿长目标反馈对比。结果分别写到 `results/A2_wip_study.json` 和 `results/A2_mujoco_study.json`；`code/plot_study.py` 从后一份 JSON 生成 `results/A2_mujoco_comparison.png`。在仓库根目录运行：
+Across eight paired random-road seeds at 1 m/s, mean vertical-acceleration RMS was 1.939 m/s² with locked legs, 0.237 m/s² with continuous skyhook, and 0.373 m/s² with adaptive skyhook. Results varied with the road profile: only five of eight seeds achieved at least 50% improvement. In one adaptive-skyhook trial, peak roll reached 13.32°, so the adaptive mode remains experimental.
 
-```powershell
-python A2_Balance_and_Suspension/code/wip_study.py
-python A2_Balance_and_Suspension/code/mujoco_study.py
-python A2_Balance_and_Suspension/code/plot_study.py
-```
+The legs also affect rollover behavior. On a separate 5 m/s rough-road run, locked-leg roll reached 25.6°, close to the estimated 26.2° static tip angle; skyhook roll was 2.2°. On a one-sided 5 cm bump, enabling roll compensation reduced peak roll from 6.30° to 5.18°.
 
-需要 Python、NumPy、SciPy；第二个脚本还需要 MuJoCo 及 A1 的 `00_Shared/v2sim.py` 和模型文件；画图脚本需要 Matplotlib。两份 JSON 是脚本生成的首轮结果，控制参数还不是 A3 的正式接口或最终增益表。
+![One-sided bump roll comparison](results/A2_single_side_roll.png)
 
-完整模型的同协议对比：`seed = 0`，站姿，14 s 起伏路，速度参考以 `0.25 m/s²` 升到 `1 m/s`；竖直加速度取 `t ≥ 3 s` 的**去均值 RMS**。轮子用站姿离散 LQR 和左右轮差动方向保持，腿部用相同的关节 PI–PD 保持器。表中 `g` 的单位是秒，目标腿长高度在站姿附近限幅 `±60 mm`：
+Heading hold is a separate differential-wheel controller driven by torso IMU heading and yaw rate. On the rough-road course, it reduced lateral drift:
 
-| 腿部目标 | 竖直加速度去均值 RMS (m/s²) | 相对本脚本腿锁死降低 | 最大腿长偏移 (mm) |
-|---|---:|---:|---:|
-| 固定站姿 | 2.654 | 基准 | 16.1 |
-| `z_ref = z_stand + 0.01 v_z` | 1.813 | 31.7% | 15.5 |
-| `z_ref = z_stand + 0.02 v_z` | 1.592 | 40.0% | 16.1 |
-| `z_ref = z_stand + 0.05 v_z` | 1.180 | 55.6% | 20.7 |
-
-![首轮 MuJoCo 起伏路单速度对比](results/A2_mujoco_comparison.png)
-
-`v_z` 取 `obs["body_vel"][2]`，这是仿真真值；该试验只是验证腿长目标反馈的吸振潜力，尚未实现由真机可测量量估计的天棚阻尼。巡航段 `t ≥ 5 s` 的速度误差 RMS 在固定站姿时为 `0.204 m/s`，`g = 0.05 s` 时为 `0.188 m/s`；后者平均俯仰绝对值为 `2.65°`。该参数下四个髋关节的最大 RMS 为 `10.87 N·m`（额定 `18 N·m`），最大瞬时峰值为 `26.44 N·m`；左右轮的最大 RMS 为 `1.40 N·m`（额定 `9 N·m`），最大峰值为 `5.36 N·m`。单独的平地 `3 N·s` 推扰试验最大俯仰为 `2.58°`。总 README 中 `3.56 m/s²` 是先前共享演示的记录，运行协议和本脚本不同，不能与本表直接相除。
-
-### 第二轮：可测状态控制器与全模型验证
-
-`code/controller.py` 提供 `BalanceController(sim).balance_ctrl(obs, s_ref, leg_pose=None, torque_ff=0)`；返回左右轮的**合力矩**，由调用方分给两轮。`leg_pose=None` 时从关节编码器测得的腿高插值 `gains.json` 中 5 个离散 LQR 节点。`gains.json` 的状态仍是 `[x, θ, ẋ, θ̇]`，`K/P` 从共享 JSON 参数与 `2 ms` 控制周期的四状态模型求得。5 个节点在 MuJoCo 中分别通过 `3 N·s` 推扰试验，峰值俯仰为 `2.58–4.52°`（`results/A2_gain_schedule_push.json`）。A3 可以先用此接口接住倒立姿态；跨腿长动态切换仍须整合测试。
-
-```python
-from controller import BalanceController  # 把 A2_Balance_and_Suspension/code 加入 Python 路径
-balance = BalanceController(sim)
-tau = balance.balance_ctrl(obs, [x_ref, theta_ref, v_ref, 0.0])
-obs = sim.step(tau_joint, [tau / 2, tau / 2])
-```
-
-`code/leg_controller.py` 只用 `imu_quat`、`imu_gyro`、`imu_acc` 和关节编码器反馈。它将 IMU 比力转到世界坐标、扣除重力，再以 `0.5 s` 时间常数积分估计机身竖直振动速度。腿长目标反馈、力控制阻抗、力控制天棚阻尼均使用这同一个估计；阻抗和天棚阻尼以 `m_s g` 做重力前馈，虚拟腿刚度 `726 N/m`、阻尼比 `0.7`。横滚补偿用左右腿高差，单侧颠簸时可单独关闭做消融对照。第一轮使用仿真真值 `body_vel` 的试验保留在上节，第二轮控制器**不读取**该字段。
-
-`code/linearize_full.py` 调用 `V2Sim.linearize()`（内部为 `mujoco.mjd_transitionFD`），保存 5 个腿高下完整模型 `32 × 32` 状态矩阵、`32 × 6` 输入矩阵及其探索性 `K/P` 到 `results/A2_full_model_linearization.json`。线性化点来自各姿态运行 10 s 后的状态；部分节点仍有缓慢漂移，完整模型含接近单位圆的边缘模态。因此这组全状态 `K/P` **仅用于模型诊断**，不是 A3 的四状态控制器增益，也未作为全状态控制器在 MuJoCo 闭环验收。
-
-平地加减速使用平滑起步、最大 `0.35 m/s²`；5 m/s 试验还减速到零。下表的速度误差和俯仰取达到目标速度后的巡航段；俯仰峰值包含加速过程。
-
-| 平地控制与目标 | 完成 | 巡航速度误差 RMS (m/s) | 巡航平均绝对俯仰 | 全程最大俯仰 |
-|---|---|---:|---:|---:|
-| LQR，5 m/s | 是 | 0.022 | 0.61° | 11.28° |
-| 串级 PI–PD，5 m/s | 是 | 0.076 | 0.40° | 11.20° |
-| LQR，10 m/s | 是 | 0.022 | 0.32° | 11.28° |
-
-串级 PI–PD 在减速至零后的最后 2 s 速度 RMS 为 `0.190 m/s`；LQR 在停车后有缓慢往返漂移，最后 2 s 为 `0.355 m/s`。`10 N·s` 平地推扰（`100 N × 0.1 s`）未跌倒，最大俯仰 `8.04°`。图中保留 LQR 停车漂移，便于后续改进：
-
-![平地速度跟踪与俯仰](results/A2_speed_tracking.png)
-
-起伏路使用相同轮子控制器，行驶前给机身与轮子一致的目标初速度；路面加速度为 IMU 转到世界坐标后扣除重力，并在轮轴 `x = 2–16 m` 去均值求 RMS。路面速度误差和俯仰也在同一区间统计；轨迹与姿态峰值每 `10 ms` 采样一次，电机统计按每个 `2 ms` 控制步记录。表中只有完成整段试验的数值才计算改善率。
-
-| 目标速度 | 固定腿 RMS | IMU 腿长反馈 RMS | 天棚阻尼 RMS | 天棚阻尼改善 |
-|---:|---:|---:|---:|---:|
-| 1 m/s | 3.226 | 0.439 | 0.329 | 89.8% |
-| 3 m/s | 6.371 | 2.242 | 1.058 | 83.4% |
-| 5 m/s | 11.256 | 4.296 | 1.298 | 88.5% |
-| 10 m/s | 15.508 | 跌倒 | 跌倒 | 未通过 |
-
-单位均为 `m/s²`。5 m/s 天棚阻尼的路面速度误差 RMS 为 `0.048 m/s`、平均绝对俯仰 `3.04°`、最大腿高偏移 `50 mm`；最大髋关节 RMS/峰值分别为 `7.12/12.51 N·m`，低于 `18/53 N·m` 的连续/峰值限值。10 m/s 主动控制在起伏路面失稳，部分轨迹出现轮电机或髋关节峰值限幅，不能用跌倒前的 RMS 冒充验收结果。
-
-![竖直振动随速度变化](results/A2_vibration_vs_speed.png)
-
-另换 3 条随机起伏路面，1 m/s 腿长目标反馈相对固定腿的改善分别为 `89.0%`、`6.1%`、`93.5%`；天棚阻尼分别为 `90.6%`、`13.6%`、`94.0%`。第二条固定腿本身振动仅 `0.260 m/s²`，两种主动控制均未达到 50% 目标。启用 IMU 噪声、质量与摩擦随机化（`seed=3`）时，固定腿、腿长反馈和天棚阻尼分别为 `1.804/0.472/0.378 m/s²`，后两者改善 `73.8%/79.0%`。单侧 `5 cm` 颠簸时，最大横滚为固定腿 `6.32°`、腿长反馈但关闭横滚补偿 `6.30°`、开启横滚补偿 `5.18°`。
-
-![单侧颠簸横滚对比](results/A2_single_side_roll.png)
-
-复现命令（仓库根目录；需 `numpy scipy mujoco matplotlib imageio imageio-ffmpeg`）：
-
-```powershell
-python A2_Balance_and_Suspension/code/test_controller.py
-python A2_Balance_and_Suspension/code/make_gains.py
-python A2_Balance_and_Suspension/code/verify_schedule.py
-python A2_Balance_and_Suspension/code/linearize_full.py
-python A2_Balance_and_Suspension/code/evaluate_a2.py push10 --record
-python A2_Balance_and_Suspension/code/evaluate_a2.py speed5_pid --record
-python A2_Balance_and_Suspension/code/evaluate_a2.py bumps1_locked --record
-python A2_Balance_and_Suspension/code/evaluate_a2.py bumps1_skyhook --record
-python A2_Balance_and_Suspension/code/evaluate_a2.py single_side_target --record
-python A2_Balance_and_Suspension/code/plot_validation.py
-python A2_Balance_and_Suspension/code/verify_results.py
-```
-
-视频：[10 N·s 抗推](results/A2_push10.mp4)、[5 m/s 加减速](results/A2_speed5_pid.mp4)、起伏路[固定腿](results/A2_bumps1_locked.mp4)与[天棚阻尼](results/A2_bumps1_skyhook.mp4)、[单侧颠簸](results/A2_single_side_target.mp4)。其余速度和随机路面试验由 `code/evaluate_a2.py` 的同名 case 与 `--road-seed` 复现，全部数值与时间序列在 `results/A2_*.json`。
-
-### 第三轮：数值运行边界与保守路面策略
-
-`code/feasibility.py` 将单侧四分之一车线性频域模型、站姿五连杆雅可比和共享 JSON 的电机力矩–转速包络放在同一张图中。探针路面是**单一正弦、振幅 40 mm**，波长 `0.4–3.0 m`；轮胎刚度 `19 kN/m` 是代理值，另算 `10/30 kN/m` 敏感性。图上行程、机身加速度和髋关节力矩是小信号预测，未包含俯仰耦合、连续多频路面、冲击、轮胎离地及关节惯量，不能据此宣称 10 m/s 安全。
-
-| 速度 | 路面激励频率 | 预测最大单侧行程振幅 | 预测最大髋关节力矩上界 | 每轮正功可用峰值 |
-|---:|---:|---:|---:|---:|
-| 5 m/s | 1.67–12.5 Hz | 51.5 mm | 11.66 N·m | 20.54 N·m |
-| 10 m/s | 3.33–25 Hz | 50.2 mm | 11.66 N·m | 12.58 N·m |
-
-力矩上界仅指**该线性谐波模型内**的虚拟竖直力经站姿雅可比转换，并把静态重力力矩按最不利相位相加；不是完整模型的电机峰值保证。轮电机转速按纯滚动 `ω=v/r` 估算，打滑时会偏离。`10/19/30 kN/m` 三种轮胎刚度下，10 m/s 的预测行程最大值均约 `50 mm`，但完整模型实际超过 `60 mm` 并失稳。这正是简化模型遗漏轮腿耦合与碰撞的证据。轮电机在 10 m/s 的正功可用峰值较 5 m/s 减少 `7.96 N·m/轮`；制动时模型仍允许峰值 `22 N·m`。按现有 `0.35 m/s²` 加减速约束，从 10 降到 5 m/s 需要 `(10²−5²)/(2×0.35)=107 m`，起伏路前约 `3 m` 不足以临时降速。
-
-![线性运行边界与电机转速包络](results/A2_feasibility.png)
-
-因此 `evaluate_a2.py --rough-speed-cap 5` **在进入已知起伏路段前**将 10 m/s 请求限制为 5 m/s，并把请求速度与实际目标速度分别记入结果；这是一条基于已验证工况的保守运行策略，不能算作通过 10 m/s 验收。`--stroke-guard` 在腿高偏移超过 `45 mm` 时加入虚拟端止挡和向外运动阻尼，并经五连杆雅可比转成髋关节力矩。5 m/s 完整路段测试完成：速度误差 RMS `0.048 m/s`、最大行程 `48.6 mm`、竖直加速度 RMS `1.378 m/s²`（相对固定腿 `11.256 m/s²` 降低 `87.8%`），髋关节最大 RMS/短时峰值 `7.20/22.19 N·m`。10 m/s 即使加了端止挡，仍在约 `0.514 s` 跌倒，最大行程 `62.0 mm`；止挡**不能保证**硬行程不被穿越。提前限到 5 m/s 的同一路段请求试验完整走到 `x=17.13 m`，上述 5 m/s 指标一致。另一次启用 IMU 噪声与质量/摩擦随机化（种子 3）的保守试验也走到 `x=17.03 m`：速度误差 RMS `0.031 m/s`、最大行程 `49.2 mm`，但它仍只是单个随机样本。
-
-为避免在振动已很低的路面上无谓增大横滚，`adaptive_skyhook` 在起步瞬态后用 IMU 世界竖直加速度的 `0.3 s` 指数均方值检测路面；超过 `0.8 m/s²` 才从锁腿在 `0.4 s` 内平滑切到天棚阻尼，并锁存已激活状态。此模式只用 IMU 和关节编码器，不用 `body_vel`。它属于振动触发策略，弱路面会保留较低的**绝对**振动和横滚，但其相对改善仍可能达不到 50%。
-
-将同一套 `1 m/s`、名义 `x=2–16 m` 指标扩展至 8 个固定种子的配对随机路面，每条均跑完预设的 `14 s`；实际轮轴终点约 `x=13.6–13.8 m`，因此采样只覆盖统计窗口的前段，并未遍历整条 `16 m` 路面。表中 RMS 单位为 `m/s²`，横滚为全程最大绝对值；相对改善只在同种子固定腿与主动腿之间计算。
-
-| 路面种子 | 锁腿 RMS | 天棚 RMS / 改善 | 自适应 RMS / 改善 | 锁腿 / 自适应最大横滚 |
-|---:|---:|---:|---:|---:|
-| 0 | 2.859 | 0.268 / 90.6% | 0.435 / 84.8% | 8.63° / 8.01° |
-| 1 | 0.260 | 0.224 / 13.6% | 0.260 / 0% | 3.20° / 3.20° |
-| 2 | 3.497 | 0.210 / 94.0% | 0.514 / 85.3% | 7.35° / 8.12° |
-| 3 | 2.905 | 0.230 / 92.1% | 0.338 / 88.4% | 7.15° / 13.32° |
-| 4 | 0.276 | 0.236 / 14.7% | 0.276 / 0% | 3.26° / 3.26° |
-| 5 | 2.613 | 0.310 / 88.1% | 0.390 / 85.1% | 6.89° / 5.43° |
-| 6 | 2.841 | 0.203 / 92.9% | 0.508 / 82.1% | 6.23° / 5.43° |
-| 7 | 0.265 | 0.217 / 18.0% | 0.265 / 0% | 4.41° / 4.41° |
-
-8 条中，两种天棚策略都只有 **5/8 条**达到 50% 相对改善；弱激励种子 1、4、7 的锁腿 RMS 已仅 `0.260–0.276 m/s²`，连续天棚的绝对降幅仅 `0.036–0.048 m/s²`。自适应策略避免了这些弱路面的额外横滚，但在种子 3 切换后最大横滚升至 `13.32°`，因而**尚不能推荐为最终横滚控制律**。8 条的平均竖直 RMS 为固定腿 `1.939`、连续天棚 `0.237`、自适应 `0.373 m/s²`；这些是同一参数和速度下的描述性统计，不是所有随机路面的保证。后续应把切换冲击和横滚上限一起纳入数值优化。
-
-![八条配对随机路面的绝对振动、相对改善与横滚](results/A2_random_road_comparison.png)
-
-```powershell
-python A2_Balance_and_Suspension/code/feasibility.py
-python A2_Balance_and_Suspension/code/evaluate_a2.py bumps10_skyhook --stroke-guard
-python A2_Balance_and_Suspension/code/evaluate_a2.py bumps10_skyhook --rough-speed-cap 5 --stroke-guard
-python A2_Balance_and_Suspension/code/evaluate_a2.py bumps1_adaptive --road-seed 1
-python A2_Balance_and_Suspension/code/random_road_report.py
-```
-
-上面的完整模型试验还需要 MuJoCo 依赖；频域计算只需 NumPy、Matplotlib。假设与电机包络在 `results/A2_feasibility.json`，完整数值网格在 `results/A2_feasibility_grid.csv`，每条试验轨迹在对应的 `results/A2_*.json`。
-
-### 第四轮：直行、侧翻、最高速度和普通悬挂对比（2026-11-30）
-
-直行控制原来写在试验脚本里，现在移进了 `code/controller.py`：`heading_differential(sim, obs)` 只用 IMU（机身 y 轴的水平朝向和世界竖直方向的角速度）算左右轮力矩差，`split_wheels(total, differential)` 把合力矩和差动分给两轮，`evaluate_a2.py` 默认打开，`heading_hold=False` 可以关掉做对照。测试脚本是 `code/road_tests.py`（`heading / rollover / topspeed / compare` 四部分），结果在 `results/A2_road_*.json`。起伏路试验都是滚动起步、走完 x = −1 到 17 m 整段路，天棚阻尼都开了 `stroke_guard`。
-
-**直行**（起伏路，天棚阻尼，最大横向偏移 / 最大偏航）：
-
-| 速度 | 直行控制开 | 直行控制关 |
-|---:|---|---|
+| Speed | With heading hold: lateral offset / peak yaw | Without heading hold: lateral offset / peak yaw |
+|---:|---:|---:|
 | 1 m/s | 0.10 m / 10.0° | 0.71 m / 21.5° |
 | 3 m/s | 0.10 m / 5.0° | 0.32 m / 8.6° |
 | 5 m/s | 0.22 m / 2.9° | 0.31 m / 3.8° |
 
-关掉以后，起伏路会把车一点点带偏，1 m/s 时走 18 m 偏出 0.7 m；打开以后控制在 0.1–0.2 m。
+## Model hierarchy, operating envelope, and limitations
 
-**侧翻**：静止时质心越过一侧轮子的横滚角是 atan(0.225 / 0.457) = 26.2°。单侧 5 cm 颠簸（只压一边轮子）在 1/3/5 m/s 下，腿长反馈开着时最大横滚 5.2–5.9°，锁腿时 6.3–9.7°。整条起伏路上，锁腿 5 m/s 最大横滚到了 **25.6°，已经贴着侧翻角**；天棚阻尼只有 2.2°。所以在起伏路上，主动悬挂不只是减振，也是防侧翻的必要条件。
+A2 uses a hierarchy of models for different questions. The fixed-height four-state wheel-pendulum model supports LQR design and weight sweeps. The two-degree-of-freedom quarter-car model compares suspension frequency response. `feasibility.py` uses a small-signal quarter-car response, a stand-pose five-bar Jacobian, and the motors’ speed-dependent torque envelope to screen rough-road cases. Full 3D MuJoCo runs provide the nonlinear validation.
 
-**和普通悬挂对比**（同一条起伏路；"普通被动悬挂"用同一套腿部力控，只保留弹簧 726 N/m、相对速度阻尼 ζ = 0.25 和重力前馈，相当于一组弹簧减振器）：
+The feasibility map probes a single `40 mm` sinusoidal road over wavelengths `0.4–3.0 m` at `1, 3, 5, 7, and 10 m/s`. It repeats the calculation at tire stiffnesses of `10, 19, and 30 kN/m`, assumes pure rolling to calculate motor speed, and maps suspension force/rate through the stand-pose Jacobian. It omits pitch coupling, multi-frequency road input, impacts, wheel lift-off, and joint inertia. At 10 m/s it predicts about 50 mm of stroke, while the full model exceeds 60 mm and falls; this difference shows why the small-signal map is an operating-envelope estimate rather than a safety proof.
 
-| 速度 | 竖直加速度 RMS：锁腿 / 被动 / 天棚（m/s²） | 天棚比被动再降 | 最大行程：被动 / 天棚 | 锁腿时髋关节峰值 |
-|---:|---|---:|---|---:|
-| 1 m/s | 2.39 / 0.44 / 0.32 | 28% | 26 / 41 mm | 27.5 N·m |
-| 3 m/s | 6.94 / 2.30 / 1.20 | 48% | 41 / 49 mm | 53 N·m（打满峰值） |
-| 5 m/s | 11.89 / 3.15 / 1.51 | 52% | 43 / 49 mm | 53 N·m（打满峰值） |
+`linearize_full.py` uses `mujoco.mjd_transitionFD` to save a 32-state, 6-input linearization at five leg heights. Some modes remain near the unit circle because the linearization points drift slowly. Its full-state `K/P` values are diagnostic only; the deployed balance controller uses the four-state gain schedule.
 
-被动悬挂已经比锁腿好很多，天棚阻尼在 3、5 m/s 时再把振动减掉一半左右，代价是行程用得更多（接近 50 mm，靠 `stroke_guard` 守住 60 mm）。锁腿在 3 m/s 以上髋关节力矩打到 53 N·m 峰值，实物上不可持续。
+![Small-signal rough-road and motor-envelope map](results/A2_feasibility.png)
 
-**最高速度**：
+- A stroke-guarded full-model run completed the rough-road course at 5 m/s with 1.378 m/s² vertical-acceleration RMS, 0.048 m/s speed-error RMS, and 48.6 mm maximum stroke. Hip torque reached 22.19 N·m briefly.
+- Direct 10 m/s rough-road operation fell in about 0.514 s after exceeding 60 mm suspension travel. A conservative speed cap of 5 m/s is used before the tested rough section; this is not evidence that 10 m/s rough-road travel passed.
+- An extended rough-road speed sweep completed at 6 m/s but fell at 7 m/s. The conservative 5 m/s cap retains margin for the validated operating mode.
+- The idealized flat-ground speed sweep reached 17 m/s without aerodynamic or rolling resistance. Adding the project’s estimated `C_rr = 0.015` and `C_dA = 0.15 m²` places the expected flat-ground limit near 15.3 m/s; neither value is a hardware test.
+- The adaptive skyhook mode is still experimental. Only five of eight tested road seeds reached 50% vibration reduction, and one seed produced a 13.32° peak roll.
+- The reduced models and all reported results are simulation studies; no hardware validation is claimed.
 
-- 平地：滚动起步后能保持 10、12、14、15、16、17 m/s（8 s，速度误差 < 0.1 m/s）。仿真里没有空气阻力和滚动阻力，匀速只需要克服电机摩擦 0.51 N·m，所以上限由轮电机转速–力矩包络决定：空载转速 570 rpm 对应 17.9 m/s。按参数 JSON 里的阻力估计（Crr = 0.015、CdA = 0.15 m²）加上风阻和滚阻，所需轮力矩在约 **15.3 m/s** 超过包络，这是更现实的平地极速。从静止加速到 10 m/s 的试验之前已经通过（`speed10`）。
-- 起伏路（天棚 + `stroke_guard`）：5、6 m/s 走完整段，6 m/s 时振动 2.0 m/s²、最大行程 50 mm、髋关节峰值 34.7 N·m；**7 m/s 跌倒**（行程冲到 92 mm、髋关节打满 53 N·m），8 m/s 同样跌倒。所以这条路面的极速约 6 m/s。
+## Reproducing A2 results
 
-## 后续工作
+Run commands from the repository root. Follow the root README’s environment setup; the A2 scripts use NumPy, SciPy, MuJoCo, and Matplotlib. Video generation also uses ImageIO.
 
-- **A3 接口**：`BalanceController(sim).balance_ctrl(...)` 与四状态离散 `gains.json` 可用于先接住倒立姿态；各节点的平地小推扰已验证。A3 整合时还须验证起摆交接瞬间、腿长变化和状态估计。
-- **未通过的验收项**：10 m/s 起伏路主动控制跌倒；扩展的八条随机路面中三条未达到 50% 振动改善；自适应切换有一次 `13.32°` 横滚峰值；LQR 减速至零后存在慢速漂移。提前降速通过的是 **5 m/s** 工况，不能写成 10 m/s 达标。
+```powershell
+python A2_Balance_and_Suspension/code/make_gains.py
+python A2_Balance_and_Suspension/code/verify_schedule.py
+python A2_Balance_and_Suspension/code/sweep_lqr_weights.py
+python A2_Balance_and_Suspension/code/feasibility.py
+python A2_Balance_and_Suspension/code/linearize_full.py
+python A2_Balance_and_Suspension/code/evaluate_a2.py speed5_pid --record
+python A2_Balance_and_Suspension/code/evaluate_a2.py bumps10_skyhook --rough-speed-cap 5 --stroke-guard
+python A2_Balance_and_Suspension/code/random_road_report.py
+```
 
-## 交付
+Key entry points:
 
-- 控制器代码；
-- 四段视频：原地抗推、加减速到目标速度、随机起伏路面（悬挂开 / 关）、单侧颠簸；
-- 指标图：机身竖直加速度 RMS 随速度的变化（悬挂开 / 关对比）；倾角与速度的跟踪误差；
-- LQR 与串级 PID 的对比。
-
-## 验收标准
-
-- 站立时受到一次冲量推扰不倒（约 10 N·s，具体数值自己标定）；
-- 速度先做到 5 m/s，再试 10 m/s。稳态速度误差 < 0.2 m/s，稳态俯仰 < 5°；加速段按 ≤ 0.5 m/s² 规划，俯仰 < 12°；
-- 随机起伏路面上，机身竖直加速度 RMS 比"腿锁死"至少降低 50%（目标值，可以按结果调整）；
-- 关节力矩不超过额定 18 N·m，轮子驱动不超过额定 9 N·m（短时允许到峰值）。
-
-## 风险和备选
-
-| 风险 | 备选 |
+| File | Purpose |
 |---|---|
-| 加速度受前倾角限制 | 按 ≤ 0.5 m/s² 规划；需要更快时把腿伸长 |
+| `code/controller.py` | Wheel balance interface and heading-differential control |
+| `code/leg_controller.py` | IMU-based active-leg controller |
+| `code/make_gains.py` | Generate the five-node discrete LQR schedule |
+| `code/verify_schedule.py` | Test the five gain nodes with MuJoCo push trials |
+| `code/sweep_lqr_weights.py` | Compare LQR weight trade-offs on the stand-pose model |
+| `code/feasibility.py` | Build a small-signal rough-road and motor-envelope map |
+| `code/linearize_full.py` | Save full-model linearization matrices for diagnostics |
+| `results/` | Simulation summaries, traces, figures, and videos |
