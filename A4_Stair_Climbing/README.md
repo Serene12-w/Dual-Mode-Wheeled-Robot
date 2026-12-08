@@ -1,133 +1,87 @@
-# A4　三点支撑爬台阶
+# A4 — Three-Point-Support Stair Climbing
 
-负责人：____
+A4 climbs three steps with the robot inverted. The torso lid rests on a tread while the left and right wheels are lifted sequentially; the torso and the remaining wheel provide support during each transfer. The controller is evaluated in the shared 3D MuJoCo model with the project’s geometry, contacts, gravity, and motor limits. The results are simulation evidence, not hardware validation.
 
-**目标**：吊挂姿态下连续爬 3 级台阶，全程机身倒置、不跳，可以停在任意一级。
+The validated stair cases are **150 mm rise / 300 mm tread** and **170 mm rise / 280 mm tread**. The 180/260 mm case is outside the current geometric envelope: its tread is about 15 mm shorter than the available wheel-support requirement.
 
-先读总 README 的 2.6 节（爬台阶关键帧）和 2.7 节（轮毂力矩约束）。
+## Planning, control, and contact checks
 
-## 背景知识
+`planner.py` generates the K0 → K1a → K1b → K1c → K2 → K3 → K4 keyframes, quintic transitions, and five-bar inverse kinematics. `stair_sequence.py` tracks the joint references with torque control, gravity feedforward, wheel pitch feedback, contact gates, and pause/resume support. It initializes the closed-chain K0 pose once before simulation; it does not prescribe body or wheel positions during the climb.
 
-### 准静态、支撑多边形与稳定裕度
+The torso is biased 30 mm forward relative to the axle so a level body can maintain forward preload against the stair edge. Support establishment, left/right load transfer, and release are blended over 0.5 s quintics. The controller will not start a wheel lift until torso contact exceeds 5 N; if a contact gate remains unsatisfied for more than 5 s, the run reports failure. Roll feedback adjusts left and right leg-height targets in opposite directions, with each correction limited to 8 mm. Heading hold uses differential wheel torque only when both wheels are grounded. Sequential lifting is used because lifting both wheels together leaves the torso as the only support and the model falls backward by about 50–53°.
 
-**准静态**：动作慢到可以忽略惯性力，每一刻都按"静止时能不能站住"来判断。爬台阶的每一帧都按这个标准设计，所以可以在任意一帧停下来。
+For 150/300 mm stairs, the torso support phase holds 6 N·m per wheel. For 170/280 mm stairs, the lifting phase allocates 8 N·m to the supporting wheel and 4 N·m to the moving wheel. The controller uses a 1 N·m minimum edge-preload request. Where the contact QP has a feasible solution, its wheel-torque feedforward is blended at 10%; otherwise the geometric feedforward remains active. A3’s hanging-drive interface is available for approach and for the final-platform handoff.
 
-**支撑多边形**：从上往下看，把所有接触点和接触面围起来的最小凸多边形。整机质心的投影必须落在多边形内，否则会翻。质心到多边形边界的最短距离叫**稳定裕度**，越大越稳。
+The physical integration step is `0.1 ms`; the controller period is `2 ms`. This smaller physics step reduces numerical contact chatter at the tire/stair edges. Real-time feedforward uses a conservative four-facet friction pyramid. The offline contact audit samples every 40 ms with a more accurate 16-facet inscribed pyramid and actuator torque limits. `contact_qp.py` solves a force-and-moment balance problem with unilateral normal forces, friction constraints, and wheel torque bounds. If OSQP is inconclusive, a linear-programming check tests feasibility under the same equilibrium constraints; results retain that distinction.
 
-![支撑多边形](../README/figures/C6_Support_Polygon.png)
+## Three-step validation results
 
-上图是 K2（抬起右轮）那一帧的俯视图。支撑只剩三处：左轮着地点；左轮顶在台阶边沿的点；机身压在上一级踏面上的那块面（深绿）。这一帧质心离边界 4.5 cm；整段抬轮过程中最小约 2.3 cm（170/280 台阶）。这也是为什么要一侧一侧地抬轮子：两个轮子同时抬的话，支撑只剩机身那一块，重的轮组又在后面，质心会落到多边形外。
+The checked-in `A4_validated_*.json`, `.npz`, `.mp4`, and `A4_validation_*.png` files are full three-step runs using the original 40 s reference schedule, with a five-second pause on each level. A later `fast_sequential` schedule was run separately under `Integration/results/`; it completes each level in 22.5 s. These are distinct runs and use distinct result files.
 
-### 摩擦锥与接触力分配（QP）
+| Stair (rise / tread) | Three steps | Peak hip torque (N·m) | Peak wheel torque (N·m) | Peak pitch / roll (°) | Effective contact lost | Pauses |
+|---|---|---:|---:|---:|---:|---:|
+| 150 / 300 mm | Yes | 10.23 | 14.75 | 0.855 / 0.313 | 0 control steps | 3 × 5 s |
+| 170 / 280 mm | Yes | 9.83 | 14.63 | 0.742 / 0.421 | 0 control steps | 3 × 5 s |
 
-**摩擦锥**：接触点能给的力有限制。法向力只能推不能拉，切向力不能超过 μ × 法向力。把允许的力画出来是一个圆锥，二维时是一个扇形，半角为 arctan μ。合力必须落在锥内，否则会打滑。
+The pause trials moved by at most 0.068 mm in any recorded body coordinate. The recording audit found the body inverted in all 3,501 frames for each case, maximum closed-loop constraint error of about 0.47 mm, and maximum soft-contact penetration below 0.86 mm. The maximum single-part contact force was 107.3 N for 150/300 and 97.1 N for 170/280.
 
-**为什么要"分配"**：爬台阶时有 3–4 个接触点同时受力，满足受力平衡的组合有无穷多种，要从里面挑一组最合理的。
+![150/300 mm three-step validation](results/A4_validation_150_300.png)
 
-**QP（二次规划）**：目标函数是平方和、约束是线性的优化问题：
+![170/280 mm three-step validation](results/A4_validation_170_280.png)
 
-$$\min_{f}\ \sum\|f_i\|^2\quad\text{s.t.}\quad\text{合力 = 重力},\ \ \text{合力矩 = 0},\ \ f_i\in\text{摩擦锥},\ \ |\tau_{\text{轮毂}}|\le\tau_{\max}$$
+The later fast-schedule integration results, with heading hold enabled, report 22.5 s per level for both stair sizes. Peak pitch deviation was 0.846° and 0.755°; peak yaw was 3.29° and 2.37°; peak hip torque was 11.73 N·m and 9.78 N·m; peak wheel torque was 14.79 N·m and 14.61 N·m, respectively. See [`stair_150_300_3rises_fast.json`](../Integration/results/stair_150_300_3rises_fast.json) and [`stair_170_280_3rises_fast.json`](../Integration/results/stair_170_280_3rises_fast.json).
 
-它有唯一最优解，而且求解很快（每秒上千次），可以放进控制循环里实时用。
+## What the validation does not establish
 
-![摩擦锥与 QP](../README/figures/C7_Friction_Cone_QP.png)
+The original “at least 20 mm support-polygon margin throughout” criterion is **not met** by the reported horizontal projection metric. Its minimum signed margins are −66.24 mm for 150/300 and −46.61 mm for 170/280. A horizontal convex-hull distance alone does not represent a multi-height contact set with forces acting in different directions, so the margin is reported as a diagnostic rather than a complete 3D stability test.
 
-上图是 K1c（机身刚扣到上一级）那一帧的 QP 结果，μ = 0.6。橙色扇形是各接触点的摩擦锥，蓝箭头是求出的力。这里还限制轮毂力矩只能 ±2 N·m，结果依然有解：机身一旦搭上踏面，台阶就分担了大部分重量，轮子驱动几乎不用出力。最吃力的是机身完全悬空的 K1b，不是这一帧。
+The offline 16-facet contact audit found feasible static force/torque allocations at 3,496 of 3,501 samples for each stair case. Five samples were independently confirmed infeasible by the LP check. Therefore the dynamic climb succeeds under the simulated trajectory and actuator limits, but the run is **not proven quasi-static or statically feasible at every instant**. The 20 mm projected-margin and all-sample static-feasibility acceptance flags remain false in the JSON results.
 
-用法：对每个关键帧跑一次这个 QP。无解说明这一帧站不住，要改关键帧；有解就把算出的力矩当前馈给电机。
+The 170/280 final-platform transfer is a separate unresolved case. In the horizontal inverted K3 pose, the center-of-mass projection is 7.43 mm behind the stair nose, 27.43 mm short of the requested 20 mm forward margin. Moving the torso another 20–30 mm forward would require an axle pose outside the current leg workspace (`x ≈ 0.370 m`). For 150/300, a `top_landing` trial added a sensor-based virtual stop after each wheel reached the platform and handed control to A3; it completed with 4.54° peak yaw and 6.73° peak pitch deviation. The equivalent 170/280 transfer still failed, reaching 58.5° pitch deviation. These platform results are in `Integration/results/stair_*_landing_*.json` and are not part of the standard three-step validation above.
 
-### 接触检测
+![Top-platform and load-strategy comparisons](results/A4_strategy_comparison.png)
 
-怎么知道"轮子顶到台阶了"或"机身碰到踏面了"？最简单的是看电机力矩的突变：碰上东西时，为了维持原来的动作，电机力矩会突然变大。更正规的做法是广义动量观测器：用动力学模型预测"不碰时应有的力矩"，和实际力矩相减，差值就是外力。仿真里可以先直接读 MuJoCo 的接触信息，把流程跑通，再换成基于力矩的方法。
+The current claim is limited to the two tested stair dimensions and the recorded simulation model. The team did not implement or simulate a jumping controller, so this work makes no torque or performance comparison against jumping.
 
-## 要做的事
+## Posture correction and platform behavior
 
-- **规划器**：把关键帧 K0 → K1a → K1b → K1c → K2 → K3 → K4 写成程序。输入台阶尺寸（踢面、踏面），输出关节和轮子的轨迹，关键帧之间用五次多项式插值。可以参考 `../00_Shared/geometry_check_v2.py` 里已有的关键帧几何。
-- **准静态校核**，每一帧检查两件事，不通过就调整关键帧：
-  - 质心投影在支撑多边形内，裕度 ≥ 2 cm；
-  - 用 QP 求接触力，满足摩擦锥和电机力矩上限。
-- **执行**：关节用位置加前馈力矩跟踪轨迹；K1b 的轮子驱动力矩用 QP 结果做前馈。
-- **接触检测**：轮子顶到台阶边沿、机身碰到踏面时，进入下一帧。
-- **重点解决 K1b**（保守估计轮毂力矩约 23 N·m），三种方案按优先级：
-  - A：用 AK80-9 的峰值力矩，持续约 1 s；
-  - B：机身前端一搭上踏面就让台阶分担一部分重量，用 QP 找出最省力矩的姿态；
-  - C：不换电机，用能量法把机身"荡"上去，需要和 A3 配合。
-- **能力范围**：170/280 是设计工况；150/300 余量大；180/260 踏面不够放轮子。报告里要明确写出来。
-- 吊挂行驶到台阶前（K0）用 A3 的 `hang_drive_ctrl`；没到位之前先用简单的 PD，或者直接把机器人摆在 K0：`sim = V2Sim(terrain='stairs_170_280'); sim.reset(pose='hang', x0=...)`（第一级踢面在 x = 1.0 m）。接触力可以从 `obs['contacts']` 读。
+Moving the hanging torso reference 30 mm forward makes its gravity moment compatible with the forward edge preload. In the recorded posture comparison, peak pitch deviation fell from 12.83° to 0.83° for 150/300 and from 12.83° to 0.74° for 170/280. Roll feedback and earlier balance feedback after both wheels reach the tread further reduce attitude excursions.
 
-## 参考值
+The ordinary stair riser provides a wall reaction while a wheel is being transferred. A flat top platform has no next riser, so a wheel can roll forward and yaw the robot when it is the only wheel on the platform. The separate 150/300 top-landing fix uses a virtual position stop (400 N·m/m and 40 N·m·s/m) based on wheel encoder, body pitch, and five-bar joint angle; each wheel moves 60 mm farther onto the platform before A3 takes over. This is a simulation-specific transition aid, not a mechanical stop.
 
-- 两种台阶全程可达，最大条件数约 4.4。
-- 关节力矩：K2/K3 抬轮时约 7.3 N·m，K1b 约 10.0 N·m，都低于额定 18 N·m。
-- K2 抬轮时质心裕度：抬起后那一帧约 4.5 cm，整段过程中最小约 2.3 cm（170/280），离 2 cm 的要求很近。
-- 上杆 CD 在 K1c/K2 阶段离台阶棱角只有 14 mm（150/300）和 18.5 mm（170/280），台阶高度有 ±10 mm 误差时可能擦到。
+![Posture before and after the reference change](results/A4_posture_comparison.png)
 
-## 交付
+## Main artifacts
 
-- 关键帧规划器和 QP 校核器；
-- 视频：170/280 和 150/300 各连续爬 3 级；
-- 曲线：全程的稳定裕度、关节力矩、轮子驱动力矩、接触力；
-- 一张"所需轮毂力矩 vs 方案 A/B/C"的对比图。
-
-## 验收标准
-
-- 两种台阶各连续爬 3 级成功，全程机身倒置、不跳；
-- 全程质心裕度 ≥ 2 cm；
-- 关节力矩 ≤ 18 N·m，每个轮子驱动不超过峰值 22 N·m；
-- 可以在任意一级中途停下并保持静止。
-
-## 风险和备选
-
-| 风险 | 备选 |
+| Path | Contents |
 |---|---|
-| 陡楼梯的踏面太短 | 报告里写明能力范围：踢面 ≤ 170 mm，踏面 ≥ 280 mm |
-| K1b 时机身撞到台阶边沿 | 加大 K1a 的抬升余量（现在是 2 cm），或者让机身前端先下压再滑进去 |
-| AK80-9 实测力矩不够 | K1b 改用方案 C |
+| `code/planner.py` | Keyframes, quintic interpolation, five-bar inverse kinematics |
+| `code/stair_sequence.py` | Torque controller, contact gates, sequential lift, pause/resume, timing schedules |
+| `code/contact_qp.py` | Contact-force and actuator-torque static balance solver |
+| `code/validate_stairs.py` | Three-step simulation and saved control-cycle measurements |
+| `code/certify_contacts.py` | Higher-resolution friction-cone feasibility audit |
+| `code/audit_recording.py` | Inversion, loop-closure, and contact-penetration audit |
+| `code/check_k3_margin.py` | Final K3 geometric margin check |
+| `code/compare_posture.py`, `code/tune_posture.py` | Posture comparison and tuning record |
+| `results/A4_validated_*.mp4` | Recorded full-model stair runs |
+| `results/A4_validated_*.npz` | Per-control-period measurements and replay states |
+| `results/A4_qp_*.json` | Contact QP status, forces, torques, and residuals |
+| `results/A4_explanation.md` | Detailed acceptance record and metric definitions |
+| `results/A4_keyframes.csv`, `A4_data_schema.json` | Keyframe table and recorded-array field definitions |
 
-## 修改：上平台、提速和航向保持（2026-11-30，整合时改）
+## Reproducing the A4 runs
 
-整合时发现：前 4 级都能爬，但**爬最后一级上到顶部平台**时，两种台阶都会原地偏航 120°–130°，没法停在平台上。下面是查原因、改控制和提速的结果。试验脚本在 `../Integration/stair_trial.py`，结果在 `../Integration/results/stair_*.json` 和逐 0.1 s 的 `stair_trace_*.csv`。
+From the repository root, create the project environment and install A4 dependencies. Then run `run_all.bat` from Windows PowerShell; it regenerates validation, contact audits, plots, recording audit, geometry check, and delivery package, and overwrites the corresponding files in `results/`.
 
-### 新增选项（`StairSequence` 的参数）
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r A4_Stair_Climbing/requirements.txt
+.\A4_Stair_Climbing\run_all.bat
+```
 
-| 参数 | 默认 | 作用 |
-|---|---|---|
-| `schedule` | `'fast_sequential'` | 按分段倍率推进 40 s 参考周期：等接触稳定的空档跑得快，抬轮段跑得慢。`'original'` 是原来的时序 |
-| `yaw_hold` | `True` | 两个轮子都着地时（周期 0–15 s、30–40 s）用左右轮差动保持航向 |
-| `top_landing` | `False` | 这一级的上面是平台、没有下一级踢面时打开，见下文 |
-| `lift` | `'sequential'` | `'together'` 两轮同时抬，只用于对比，不可行 |
+The standalone stair validation can also be run for one geometry with:
 
-默认值改成了新的提速 + 航向保持，`validate_stairs.py` 直接运行就会用新设置；本文件夹里已提交的 `A4_validated_*` 结果是原时序跑的。
-
-### 两个轮子能不能一起上：不能
-
-`lift='together'` 时两轮同时离地，整机只靠盖板撑在上一级，质心在盖板支撑后面，机身向后翻 53°（两种台阶都一样），轮子上不去。这正是三点支撑的意义：先抬一侧，另一侧轮子和机身一起撑住。
-
-### 上平台为什么会打转，怎么改的
-
-逐 0.1 s 看力和位置（150/300，原代码）：左轮先抬上平台；23 s 开始抬右轮时，左轮带着 6 N·m 的支撑力矩**往前开了 35 cm**，右轮还在下面，整机被拖着转了 129°。普通台阶上这个轮子前面就是下一级的踢面，6–8 N·m 是顶在墙上的；平台上没有墙。单纯加航向控制不行：只剩一个轮子着地时，这个轮子的力矩同时也在防止机身从平台边沿往后滑，拿它去转向，机器人就从台阶上掉下去了（试过，两种台阶都掉）。
-
-`top_landing=True` 时做三件事：
-
-1. **虚拟踢面**：每个轮子上了平台以后（左轮从周期 23 s、右轮从 27.5 s 起），在 A4 原有力矩上加一个刚性位置保持（400 N·m/m、40 N·m·s/m），保持的是它从到达时起滚过的距离，30–33 s 按规划的移位走。滚过的距离只用传感器算：r ×（轮子编码器 − 机身俯仰 − AO 角），和 `V2Sim.wip_state` 同一个公式。
-2. 每个轮子抬完以后再往平台里放 6 cm（规划器 `stair_top_offset`），不停在台阶棱上。
-3. 到周期 33 s（两轮都在平台上）就停下，交给 A3 的吊挂控制器把机身放成吊挂。A4 原来 33–37 s 的放下动作也要靠前面的墙，在平台上会越摆越大，机身翻过去。
-
-### 结果
-
-| 试验 | 结果 |
-|---|---|
-| 150/300 只爬上平台那一级，原代码 | 失败，偏航 129° |
-| 150/300 只爬上平台那一级，`top_landing` + 交给 A3 | **成功**，偏航最大 4.5°、俯仰偏差最大 6.7°，关节峰值 10.6、轮子 14.8 N·m，A3 接手后吊挂角误差 0.4° |
-| 170/280 只爬上平台那一级，各种改法 | **失败**：右轮离地后机身向后倾 49–58°，左轮离开平台 |
-| 普通 3 级，`fast_sequential` + 航向保持 | 两种台阶都通过：**每级 22.5 s（原来 40 s）**，俯仰偏差 < 0.85°、偏航 < 3.3°，关节峰值 ≤ 11.7、轮子 ≤ 14.8 N·m，和原时序一样 |
-
-170/280 上平台失败的原因是几何：右轮抬起时，质心在支撑边界后面。你们自己的 `check_k3_margin.py` 已经算出 170/280 的 K3 起始姿态质心在边沿后 7.4 mm；普通台阶上机身顶着下一级踢面，墙替你们扛住了这 7 mm，平台上没有墙。把机身在平台上再往前放 2–3 cm 可以补回来，但腿够不着（`O x = 0.370 m` 不可达）。可选的方向：让 A1 加长腿的可达范围，或者 170/280 的最后一级换一种动作（比如先把机身沿平台往前推一段再抬右轮）。这一条现在没有解决。
-
-### 为什么不做"跳上台阶 / 两腿同时抬"的对比
-
-总 README 6.4 节的基线对比二选一，这里不另外做仿真，只说明选三点支撑的理由：
-
-- **两腿同时抬**：上面实测了，机身单独撑不住，向后翻 53°。三点支撑的关键就是任何时刻都有一个轮子和机身一起着地。
-- **跳**：要在零点几秒内把整机抛起 17 cm 以上，起跳和落地都有冲击，也没法停在中间某一级。我们没有为跳设计控制器，也没有在仿真里算它的力矩需求，所以这里不给数字。三点支撑全程是准静态的：关节 ≤ 11.7 N·m（额定 18）、轮子 ≤ 14.8 N·m（峰值 22），每一级都能停住（已验证逐级停 5 s，位置变化 < 0.07 mm）。
-- 代价是慢：每级 22.5 s，而且 170/280 的最后一级上平台还没解决。
+```powershell
+.\.venv\Scripts\python.exe A4_Stair_Climbing/code/validate_stairs.py --terrain 150_300
+.\.venv\Scripts\python.exe A4_Stair_Climbing/code/validate_stairs.py --terrain 170_280
+```

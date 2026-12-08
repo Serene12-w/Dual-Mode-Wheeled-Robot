@@ -1,179 +1,121 @@
-# A1　机身设计论证与建模
+# A1 — Mechanism Design and Model Validation
 
-负责人：____
+A1 checks whether the V2 wheel-leg geometry can support the project’s motions, how its five-bar legs transmit motion and force, and whether the selected motors have margin in the recorded simulation tasks. The analysis combines a planar analytical model with the shared 3D MuJoCo model. These are simulation and design checks; no hardware validation is claimed.
 
-**目标**：做完整的运动学、动力学分析（包括条件数和奇异点），回答"为什么是这个尺寸"，并交付全组共用的 MuJoCo 模型。模型定下来以后，其他三个部分直接在完整模型上做，不再用简化模型。A1 同时负责维护参数和 CAD。
+## Design at a glance
 
-先读总 README 的第 2 节（机构怎么工作）、第 4 节（模型参数）和第 5 节（公共约定）。
+| Parameter | V2 value |
+|---|---:|
+| Five-bar base spacing, `BC` | 110 mm |
+| Upper link length, `BA = CD` | 190 mm |
+| Lower link length, `AO = DO` | 240 mm |
+| Wheel radius | 300 mm |
+| Suspension travel about stand pose | ±60 mm |
 
-## 现在有什么
+The geometry is a compromise across inversion clearance, stair reach, compact-pose reach, and leg transmission quality. With the other design dimensions held fixed, the constraint map places V2 inside the feasible region. The tightest margins are the ±60 mm suspension condition-number criterion (4 mm of lower-link-length margin) and the 170 mm stair reach (10 mm of wheel-radius margin).
 
-| 文件 | 内容 |
-|---|---|
-| `../00_Shared/geometry_check_v2.py` | 所有输入参数，以及几何、质量、关键姿态、翻转包络、爬台阶关键帧和力矩的核对（只用 NumPy）。运行后生成 JSON |
-| `../00_Shared/Robot_Parameters_V2.json` | 生成的参数，全组都读它 |
-| `../00_Shared/CAD/build_robot_v2.py` | CadQuery 整机模型，`--pose stand / compact / hang`，自带干涉检查 |
-| `../00_Shared/CAD/generated/*.step` | 三个姿态的 STEP 文件（2026-11-28 生成） |
-| `../00_Shared/model/build_mjcf.py` | 读 JSON 生成 MuJoCo 闭链模型，4 种地形（2026-11-28 完成） |
-| `../00_Shared/model/verify_model.py` | 对照解析值检查模型，40 项全部通过（结果见总 README 5.6 节） |
-| `../00_Shared/v2sim.py` | 全组使用模型的入口 |
+The shared parameter source is [`Robot_Parameters_V2.json`](../00_Shared/Robot_Parameters_V2.json). The common MuJoCo model and simulation interface are in [`00_Shared/model/`](../00_Shared/model/) and [`v2sim.py`](../00_Shared/v2sim.py).
 
-之前写过的运动学、动力学和奇异点地图脚本已经移走了，由 A1 重新搭建，代码放在本文件夹的 `code/` 下，风格和其他部分统一。MuJoCo 模型和 `v2sim.py` 已经交付，A1 接下来主要做分析和设计论证，同时维护模型。
+## Five-bar kinematics and force transmission
 
-## 背景：推导要点
+In one leg’s body-fixed plane, let `B` and `C` be the hip pivots, `A` and `D` the upper-link endpoints, and `O` the wheel axle. For joint angles `qB`, `qC`, upper-link length `L`, and lower-link length `ℓ`:
 
-推导本身和尺寸无关，V2 只换了参数。下面列出要用到的公式，细节自己重新推一遍。
-
-**五连杆正逆解**（机身坐标）：
-
-$$B=(-b/2,0),\quad C=(b/2,0),\quad A=B+L\,e(q_B),\quad D=C+L\,e(q_C),\quad e(a)=(\cos a,\sin a)^T$$
-
-正解：O 是以 A、D 为圆心、半径 ℓ 的两圆交点，取下方那个：
-
-$$O=\frac{A+D}{2}-\sqrt{\ell^2-\rho^2/4}\;e_\perp,\qquad \rho=\|D-A\|$$
-
-逆解：对两条支链分别用余弦定理：
-
-$$q_B=\operatorname{atan2}(O_z,O_x-B_x)-\arccos\frac{L^2+\|O-B\|^2-\ell^2}{2L\|O-B\|},\qquad q_C=\operatorname{atan2}(O_z,O_x-C_x)+\arccos\frac{L^2+\|O-C\|^2-\ell^2}{2L\|O-C\|}$$
-
-V2 几何：b = BC = 0.11 m，L = BA = CD = 0.19 m，ℓ = AO = DO = 0.24 m，r = 0.30 m。机身倒置时公式不变，只是机身坐标里的 O 要用 $O^{F_b}=R(-\theta_b)(O^{world}-p_{hip})$ 算（见总 README 2.5 节）。
-
-**速度雅可比和力映射**：对两条定长约束 ‖O−A‖² = ℓ²、‖O−D‖² = ℓ² 求导：
-
-$$H\dot O=K\dot q,\quad H=\begin{bmatrix}u^T\\ v^T\end{bmatrix},\quad K=\mathrm{diag}\big(L\,u^Te_\perp(q_B),\;L\,v^Te_\perp(q_C)\big),\quad u=O-A,\;v=O-D$$
-
-$$\dot O=J_v\,\dot q,\quad J_v=H^{-1}K,\qquad \tau=J_v^T F\ \text{（虚功原理）}$$
-
-**轮子驱动的反扭矩**：AK80-9 的定子固定在 AO 上，反扭矩 τ_w 直接作用在 AO 上。AO 的角速度雅可比和关节要多承担的力矩：
-
-$$\dot\phi_{AO}=J_{\omega,AO}\,\dot q,\quad J_{\omega,AO}=\frac{u_\perp^T}{\ell^2}(J_v-J_A),\quad J_A=[L\,e_\perp(q_B),\;0],\qquad \tau_{joint}=J_v^TF+J_{\omega,AO}^T\,\tau_w$$
-
-**整机平面动力学**（拉格朗日，9 个坐标）：
-
-$$q=[x_b,z_b,\theta_b,\;q_{B,L},q_{C,L},\gamma_L,\;q_{B,R},q_{C,R},\gamma_R]^T$$
-
-$$M(q)\ddot q+C(q,\dot q)\dot q+G(q)=B_u\tau+\sum_s J_{c,s}^T\lambda_s+Q_{ext}$$
-
-无滑滚动约束 $\dot X_O+r\dot\alpha_w=0$，$\dot Z_O=0$。θ_b 是自由坐标，所以机身倒置时同样成立；但它只描述平面运动，不含侧倾和转向。
-
-**静力矩**要用虚功原理逐根杆计入杆件重量。如果把杆件重量都算在 O 点，站姿会得到 6.93 N·m，比正确值 6.57 N·m 偏大。
-
-## 参考值（用来核对你的结果）
-
-| 量 | 数值 |
-|---|---|
-| 站姿 O 点（机身坐标） | (0, −0.2818) m |
-| 站姿 J_v | [[0.1195, 0.1195], [−0.1534, 0.1534]] m/rad |
-| 条件数 | 站姿 1.28（V1 为 1.155）；悬挂行程 ±60 mm 内 1.06–1.86；紧凑 5.99；吊挂 3.80；爬台阶全程 ≤ 4.5 |
-| 单关节静力矩 | 站姿 6.57 N·m；吊挂 9.40 N·m；收腿翻转时最大 11.2 N·m |
-| 轮子驱动反扭矩的影响 | 紧凑姿态单侧出 6 N·m 时，该侧两个关节分别多出约 [1.9, −6.5] N·m |
-| 整机质量 / 站姿质心高 / 站姿俯仰惯量 | 15.62 kg / 0.457 m / 0.760 kg·m² |
-| 10 m/s 匀速时单轮驱动力矩 | 1.72 N·m @ 318 rpm；以额定力矩可达约 2.5 m/s² |
-| 吊挂小幅摆动频率 | 轮子自由 1.16 Hz，锁死 1.01 Hz |
-| 不加控制的倒立 | 偏差发散速率约 7.0 /s |
-| 正逆解闭合误差 | 约 1e-16 m；雅可比与差分的误差约 1e-10 m/rad |
-
-## 设计论证：要讲清楚的约束
-
-下面每一条都已经有数值。要把它们整理成一张**约束图**，说明 V2 的参数落在可行域里，以及具体被哪几条卡住。例如以下杆长 ℓ 和轮半径 r 为两个坐标轴，画出每条约束的边界，并标出 V1 和 V2 的位置。
-
-1. **翻转包络**：整体绕轮轴翻转时，任何一点到轮轴的距离都不能超过轮半径。V1 的下杆 300 mm 比轮半径 230 mm 还长，所以翻不过来。V2 翻转时扫过的最大半径是 260 mm，比轮半径 300 mm 小 40 mm。下杆长度和机身长度主要由这一条决定。
-2. **吊挂离地**：吊挂时离地 110 mm，每个关节持续约 9.4 N·m。
-3. **五连杆奇点**：所有姿态和关键帧都不能经过奇点，条件数 ≤ 6。翻转过程不需要越过 BC 线上的奇点。
-4. **台阶可达**：要爬 17 cm 的台阶，轮半径至少 0.29 m。170/280 和 150/300 两种台阶全程可达。
-5. **机身尺寸**：380 × 300 × 120 mm，容积和 V1 基本相同，但能放下 D98 的关节电机；BC 间距 110 mm，两个电机之间留出 12 mm 间隙。
-6. **轮毂力矩**：机身悬空时，轮毂力矩 = 摆的重量 × 摆的质心到轮轴竖直线的水平距离。K1b 约需 23 N·m，这是选 AK80-9 的主要原因。
-7. **质量预算**：整机 15.62 kg，其中"摆"9.21 kg。
-
-## 要做的事
-
-- **约束图**，用于设计论证。
-- **运动学**：五连杆正逆解；全部动作（站立和 ±60 mm 悬挂行程、翻转、吊挂、爬台阶）的工作空间、奇异点和条件数分布图；核对关节范围（总 README 5.4 节）。
-- **动力学**：9 坐标拉格朗日模型；按行驶、翻转、起摆、爬台阶复核电机的力矩和转速需求（翻转的做法见 A3）。
-- ~~MuJoCo 闭链模型、`v2sim.py`、验证脚本~~（2026-11-28 已完成）。以后维护：其他部分要新接口时加在 `v2sim.py` 里，已有的名字和参数不改；改了模型就重新跑一遍 `../setup/run_mujoco_check.bat`，确认 40 项仍然通过。
-- **用 CAD 的质量属性替换预算值**（机身质量和质心、杆件惯量），改在 `geometry_check_v2.py` 的输入部分。
-- **维护参数**：改 `geometry_check_v2.py` 开头的"输入"部分，运行它重新生成 JSON，在总 README 第 9 节的变更记录里写一行。
-- **CAD**：拿到 AK80-9 厂家图纸后核对输出法兰尺寸；改了参数要重新生成 CAD（双击 `../setup/run_cad_check.bat`）。
-
-## 交付
-
-- 设计论证章节，含约束图；
-- 工作空间、奇异点、条件数分布图，电机复核表；
-- `00_Shared/model/` 下的 MuJoCo 模型、`00_Shared/v2sim.py` 和验证脚本（已交付）；
-- 三个姿态的 STEP 文件（已有；改了参数后重新生成）。
-
-## 验收标准
-
-- MuJoCo 里静止站立、静止吊挂时，关节力矩和解析值（6.57、9.40 N·m）的误差 < 5%（已满足：6.568、9.339 N·m）；
-- 吊挂小幅摆动频率和解析值相符（轮子自由 1.16 Hz，轮轴固定 1.01 Hz）；不加控制的倒立，偏差发散速率约 7.0 /s（已满足：1.143、0.994 Hz，6.78 /s）；
-- 不加控制时，吊挂会自己摆回来，倒立会倒下。这一条用来检查符号和质量参数有没有错（已满足）；
-- 三个姿态的 CAD 无干涉（2026-11-28 已满足）。
-
-## 风险和备选
-
-| 风险 | 备选 |
-|---|---|
-| AK80-9 供货或实测力矩达不到标称值 | K1b 改用能量法把机身荡上去（和 A4、A3 一起定）；起摆改用能量法 |
-| MuJoCo 闭链约束在大动作下不稳定（目前的静态和小幅动态检查都正常） | 调硬约束 `sim.loop_solref`，或减小步长；实在不行再做刚性等效腿版 |
-
-## A1 分析结果（2026-11-30）
-
-脚本只用 NumPy 和 Matplotlib，不需要 MuJoCo，几秒钟跑完：
-
-```powershell
-python A1_Design_and_Model/code/a1_analysis.py    # 运动学、静力、约束图 -> results/A1_kinematics.json 和两张图
-python A1_Design_and_Model/code/motor_review.py   # 电机复核表，读 A2/A3/A4 已提交的仿真记录 -> results/A1_motor_review.*
+```text
+B = (−b/2, 0)                  C = (b/2, 0)
+A = B + L[cos(qB), sin(qB)]   D = C + L[cos(qC), sin(qC)]
+|O − A| = ℓ                   |O − D| = ℓ
 ```
 
-### 运动学与静力核对
+The forward solution is the lower intersection of circles centered at `A` and `D`; inverse kinematics solves the two link triangles. During inversion, the same leg equations apply after rotating the world axle position into the body frame. A1 samples this geometry over the stand, suspension, compact, hanging, and stair-keyframe poses.
 
-| 项目 | 结果 | 参考值 |
-|---|---|---|
-| 逆解 → 正解闭合误差（2000 个随机 O 点） | 3.3e-16 m | 约 1e-16 m |
-| 解析雅可比 J_v = H⁻¹K 与差分的最大误差 | 3.8e-10 m/rad | 约 1e-10 |
-| 站姿 J_v | [[0.1195, 0.1195], [−0.1534, 0.1534]] | 一致 |
-| 条件数：站姿 / 悬挂 ±60 mm / 紧凑 / 吊挂 | 1.28 / 1.00–1.86 / 5.99 / 3.80 | 一致（README 的 1.06–1.86 只取了 ±30、±60 mm 四个点，中间最低约 1.00） |
-| 单关节静力矩（虚功原理，计入每根杆重量）：站姿 / 吊挂 | 6.568 / 9.404 N·m | 6.57 / 9.40 |
-| 同上，但把全部重量当作作用在 O 点 | 6.93 / 9.90 N·m | 站姿 6.93（README 说明的偏大值） |
-| 紧凑姿态单侧轮毂出 6 N·m，两个关节多承担 | [−1.91, +6.51] N·m | 约 [1.9, −6.5]（符号约定相反，大小一致） |
-| 简化模型：倒立发散速率 / 吊挂摆动频率（轮子自由、轮轴固定） | 7.00 /s / 1.162 Hz、1.013 Hz | 7.0 /s / 1.16、1.01 Hz；MuJoCo 实测 6.78 /s、1.143、0.994 Hz |
+Differentiating the two lower-link length constraints gives the velocity map:
 
-![工作空间与条件数](results/A1_workspace_condition.png)
+```text
+H Ȯ = K q̇,       Jv = H⁻¹K,       Ȯ = Jv q̇
+```
 
-左图是轮轴 O 在机身坐标里的工作空间，颜色是 J_v 的条件数，白线是条件数 6。右图是关节空间，白色实线框是所有动作实际用到的关节范围，虚线框是写进模型的机械限位。
+The transpose maps an axle force to hip torques by virtual work, `τhip = Jvᵀ F`. The wheel-motor stator is attached to link `AO`, so wheel torque also produces a joint reaction. The analysis includes it through the angular Jacobian of `AO`:
 
-- 站姿、悬挂行程、紧凑、吊挂都在条件数 6 以内；A4 全部关键帧都在关节范围内。
-- **A4 的 K1a（抬起机身）条件数 8.15，超过了约束 3 的上限 6。** 这一帧把机身抬到轮轴上方只剩 60 mm，两条腿接近折叠。`geometry_check_v2.py` 当时按"爬台阶全程 ≤ 4.5"核对的是另一组关键帧，A4 实际用的姿态比它更折。其余关键帧在 1.45–4.12 之间。仿真里这一帧没有出问题（关节峰值约 10 N·m），但它离奇点最近，实物上建议 A4 把抬升量从 60 mm 减到 50 mm 左右再核对一次。
+```text
+τjoint = Jvᵀ F + Jω,AOᵀ τwheel
+```
 
-### 约束图
+For static loading, each link’s weight is included at its own center of mass before applying virtual work. Treating the entire leg weight as a force at `O` overpredicts the stand-pose joint torque: 6.93 N·m versus 6.57 N·m in the detailed calculation.
 
-![设计约束图](results/A1_constraint_map.png)
+At the stand pose, the calculated axle Jacobian is:
 
-横轴是下杆长 ℓ，纵轴是轮半径 r，上杆 L = 190 mm、BC = 110 mm 保持不变。五条约束：翻转时肘点凸台在轮内（ℓ + 20 mm < r − 20 mm）、翻转时机身和电机扫过的半径小于 r（260 mm）、能爬 17 cm 台阶（r ≥ 0.29 m）、紧凑姿态可达（ℓ ≤ 300 mm）、站姿 ±60 mm 悬挂行程内条件数 ≤ 2。绿色区域是全部满足的范围。
+```text
+Jv = [[ 0.1195,  0.1195],
+      [−0.1534,  0.1534]] m/rad
+```
 
-V2（ℓ = 240、r = 300 mm）在可行域内，离各边界的余量：悬挂条件数 4 mm（要求 ℓ ≥ 236 mm）、爬台阶 10 mm、肘点 20 mm、扫掠 40 mm、紧凑可达 60 mm。卡得最紧的是**悬挂条件数**和**台阶可达**两条：下杆再短就会让悬挂行程末端的力传递变差，轮子再小就爬不上 17 cm。V1（ℓ = 300、r = 230 mm）落在肘点约束外面，这就是它翻不过来的原因。条件数 ≤ 2 这条是本次分析定的阈值（README 给的站姿行程条件数是 1.06–1.86），换成别的阈值，这条竖线会左右移动。
+## Geometry checks and design trade-offs
 
-### 电机复核
+The constraint map varies lower-link length `ℓ` and wheel radius while holding `L = 190 mm` and `BC = 110 mm` fixed. It combines five checks: elbow clearance during inversion, body and motor sweep inside the wheel envelope, 170 mm stair reach, compact-pose reach, and transmission quality through the ±60 mm suspension stroke. For the stroke check, `cond(Jv) ≤ 2` is the chosen design target; it is a project criterion, not a universal singularity threshold.
 
-数据取自各部分在完整 MuJoCo 模型上的实际运行记录，不是估算。
+![V2 workspace and Jacobian condition number](results/A1_workspace_condition.png)
 
-| 任务 | 髋关节峰值 / RMS (N·m) | 轮子峰值 / RMS (N·m) | 轮速 (rpm) | 该转速下轮子可用峰值 (N·m) | 结论 |
-|---|---:|---:|---:|---:|---|
-| Stand, 10 N*s push | 9.42 / 6.5 | 7.03 / 1.04 | 0 | 22.0 | 满足 |
-| Flat 0 -> 5 m/s -> stop | 8.79 / 6.59 | 2.87 / 0.95 | 159 | 20.54 | 满足 |
-| Flat 0 -> 10 m/s | 8.79 / 7.0 | 2.89 / 1.41 | 318 | 12.58 | 满足 |
-| Rough road 5 m/s, skyhook | 12.51 / 7.12 | 2.48 / 1.21 | 159 | 20.54 | 满足 |
-| Retract + lower to hang | 12.13 / 9.13 | 4.56 / 1.05 | 21 | 22.0 | 满足 |
-| Hanging drive 1 m/s | 13.22 / 9.29 | 1.82 / 0.77 | 38 | 22.0 | 满足 |
-| Swing-up (1 s trajectory) + catch | 17.39 / 8.65 | 5.45 / 1.5 | 27 | 22.0 | 满足 |
-| Stairs 170_280 (3 rises) | 9.83 / 6.47 | 14.63 / 5.34 | 3 | 22.0 | 满足 |
-| Stairs 150_300 (3 rises) | 10.23 / 6.28 | 14.75 / 5.13 | 3 | 22.0 | 满足 |
+![V2 geometry constraint map](results/A1_constraint_map.png)
 
-限值：AK10-9 额定 18.0 / 峰值 53.0 N·m；AK80-9 额定 9.0 / 峰值 22.0 N·m，峰值再按转速–力矩包络打折。RMS 是整段记录的均方根，和额定值比较。
+For V2 (`ℓ = 240 mm`, wheel radius `r = 300 mm`), the map reports approximately 20 mm elbow-clearance margin, 40 mm body/motor sweep margin, 10 mm stair-reach margin, and 60 mm compact-reach margin. The stroke criterion requires `ℓ ≥ 236 mm`, leaving 4 mm. V1 (`ℓ = 300 mm`, `r = 230 mm`) lies outside the elbow-clearance region and cannot complete the modeled inversion sweep.
 
-所有任务的关节和轮子力矩都在额定 / 峰值以内。最紧的是起摆时髋关节峰值 17.4 N·m（额定 18）和爬台阶时轮子峰值 14.6–14.8 N·m（峰值 22，RMS 5.3 N·m < 额定 9）。10 m/s 时轮子转速 318 rpm，此时可用峰值降到 12.6 N·m，匀速只需要不到 3 N·m。关节转速在这些记录里没有单独保存，所以表里没有列关节转速；所有动作都是秒级的慢动作，离 AK10-9 的 320 rpm 空载转速很远。
+The sampled kinematic checks found:
 
-### 还没做的
+| Check | Result |
+|---|---:|
+| Inverse-to-forward kinematics closure, 2,000 random axle points | `3.3 × 10⁻¹⁶ m` maximum |
+| Analytic Jacobian versus centered finite differences | `3.8 × 10⁻¹⁰ m/rad` maximum |
+| `cond(Jv)` at stand / compact / hang | 1.28 / 5.99 / 3.80 |
+| `cond(Jv)` over the ±60 mm stand stroke | 1.00–1.86 |
+| Static hip torque at stand / hang | 6.568 / 9.404 N·m |
 
-- **9 坐标拉格朗日模型**没有单独手推和编程。全组已经统一在 MuJoCo 完整闭链模型上做控制（总 README 4.4 节），它的静力矩、摆动频率和发散速率已经和解析值核对过（上表最后一行和 `verify_model.py` 的 40 项）；上面的简化模型检查也和它一致。如果报告里需要拉格朗日推导，可以只写推导，数值以 MuJoCo 为准。
-- **用 CAD 质量属性替换预算值**需要在装了 CadQuery 的 Windows 环境里跑 `build_robot_v2.py`，这次没有做。
+One stair pose deserves special attention. The 32 extracted stair keyframes remain within the used joint ranges, but the A4 `K1a` body-lift pose reaches `cond(Jv) = 8.15`, above the general design check of 6 used in the analysis. The other keyframes are between 1.45 and 4.12. The MuJoCo run completed this pose with about 10 N·m peak joint torque, but the folded configuration has less transmission margin; reducing the lift from 60 mm to around 50 mm and rechecking the geometry is a reasonable next design check.
+
+## Reduced dynamics and shared-model cross-checks
+
+The analytical dynamics checks are intentionally limited. They use reduced planar pendulum models for upright divergence and hanging oscillation; a separate nine-coordinate Lagrangian dynamics implementation is not part of the delivered A1 code. The shared 3D MuJoCo model is used for the nonlinear closed-chain simulations and cross-checks.
+
+| Quantity | Reduced-model result | MuJoCo check |
+|---|---:|---:|
+| Upright open-loop divergence rate | 7.00 s⁻¹ | 6.78 s⁻¹ |
+| Hanging oscillation, wheels free | 1.162 Hz | 1.143 Hz |
+| Hanging oscillation, axle fixed | 1.013 Hz | 0.994 Hz |
+
+These comparisons check signs and parameter consistency around the stated poses. They do not validate every large-motion dynamic effect or replace the full model.
+
+## Motor review from project simulations
+
+[`A1_motor_review.md`](results/A1_motor_review.md) and [`A1_motor_review.csv`](results/A1_motor_review.csv) aggregate recorded A2, A3, and A4 MuJoCo traces. Peak and RMS values below are the largest across the corresponding hip or wheel motors. AK10-9 hip motors are rated at 18 N·m continuous and 53 N·m peak. AK80-9 wheel-motor peak availability is reduced with speed; its model uses 22.0 N·m at low speed, 20.54 N·m at 159 rpm, and 12.58 N·m at 318 rpm.
+
+| Simulation task | Hip peak / RMS (N·m) | Wheel peak / RMS (N·m) | Wheel speed / available peak |
+|---|---:|---:|---:|
+| Stand, 10 N·s push | 9.42 / 6.50 | 7.03 / 1.04 | 0 rpm / 22.0 N·m |
+| Flat, 0 → 5 m/s → stop | 8.79 / 6.59 | 2.87 / 0.95 | 159 rpm / 20.54 N·m |
+| Flat acceleration to 10 m/s | 8.79 / 7.00 | 2.89 / 1.41 | 318 rpm / 12.58 N·m |
+| Rough road, 5 m/s with skyhook | 12.51 / 7.12 | 2.48 / 1.21 | 159 rpm / 20.54 N·m |
+| Retract and lower to hang | 12.13 / 9.13 | 4.56 / 1.05 | 21 rpm / 22.0 N·m |
+| Hanging drive at 1 m/s | 13.22 / 9.29 | 1.82 / 0.77 | 38 rpm / 22.0 N·m |
+| 1 s swing-up trajectory and catch | 17.39 / 8.65 | 5.45 / 1.50 | 27 rpm / 22.0 N·m |
+| Stairs, 170 mm rise / 280 mm run, 3 rises | 9.83 / 6.47 | 14.63 / 5.34 | 3 rpm / 22.0 N·m |
+| Stairs, 150 mm rise / 300 mm run, 3 rises | 10.23 / 6.28 | 14.75 / 5.13 | 3 rpm / 22.0 N·m |
+
+In these traces, hip RMS torque remains below the 18 N·m continuous rating, and wheel RMS remains below 9 N·m. Swing-up has the largest hip peak at 17.39 N·m; the stair runs have the largest wheel peaks at 14.63–14.75 N·m. At 10 m/s, wheel speed reduces available peak torque, but the recorded flat-ground demand is 2.89 N·m. The review is based on the available simulated traces, not a motor bench test. Joint motor speeds were not retained in all logs, so this table does not certify the AK10 speed envelope.
+
+## Model scope and limitations
+
+- The planar five-bar analysis does not model lateral motion, steering, tire slip, or wheel-ground contact dynamics.
+- Its transmission and constraint checks sample defined poses and paths; the `K1a` stair pose is a known high-condition-number case.
+- The reduced pendulum checks cover local upright and hanging behavior. Large motions are assessed in the shared MuJoCo model, whose results remain simulation evidence.
+- Link mass and inertia values come from the shared parameter set. Replacing the current mass budget with final CAD-derived properties remains an update to verify.
+- No hardware performance or safety claim is made from these results.
+
+## Reproducing the A1 analyses
+
+Run from the repository root after installing the common Python environment described in the top-level README:
+
+```powershell
+python A1_Design_and_Model/code/a1_analysis.py
+python A1_Design_and_Model/code/motor_review.py
+```
+
+`a1_analysis.py` writes [`A1_kinematics.json`](results/A1_kinematics.json) and regenerates the workspace and constraint figures. `motor_review.py` rebuilds the Markdown/CSV summary from the project simulation results already present in the repository.

@@ -1,263 +1,118 @@
-# A3　模式切换（倒立 ↔ 吊挂）
+# A3 — Upright–Hanging Mode Switching
 
-负责人：____
+A3 implements a controller and state machine for lowering the robot from upright into a hanging configuration, driving while hanging, and returning to upright. It compares two swing-up strategies in the shared 3D MuJoCo closed-chain model: energy feedback and a prescribed quintic trajectory. Results are simulation evidence for the current shared parameter set; no hardware validation is claimed.
 
-**目标**：倒立和吊挂之间可靠地来回切换，并能在吊挂模式下行驶。
+## Controller and model
 
-先读总 README 的 2.4 节（两个平衡点，重点是吊挂 θ = π 处的线性化）、2.5 节（翻转）、4.4 节（简化模型）和 5.3 节（状态和符号约定）。
+The pitch state used by A3 is `s = [x, θ, ẋ, θ̇]`: `θ = 0` is upright and `θ = ±π` is hanging. Angle errors wrap to `[-π, π)`. The shared model supplies geometry, mass, inertia, actuator limits, and contact dynamics.
 
-## 背景知识
+The swing-up energy controller uses the reduced pendulum energy
 
-### 能量法起摆与 bang-bang
+```text
+E = ½ J θ̇² + m_p g d (cos θ − 1)
+τ = −sat(k (0 − E) θ̇)
+```
 
-**问题**：机身吊挂在下面，怎么把它甩到正上方，并且在上面停住？
+so wheel torque adds energy while the pendulum moves. A small directional bias near zero angular speed breaks the exact stationary hanging equilibrium. The alternative trajectory controller follows a fifth-order smooth angle trajectory from `π` to `0` over `T = 0.5, 0.8, 1.0, 1.5, or 3.0 s`, with velocity and acceleration feedforward plus feedback. Lowering uses a 1 s reverse quintic trajectory.
 
-**思路：像荡秋千一样往里"泵"能量。** 摆的能量是
+The local balance controllers are continuous-time LQR designs computed from the reduced wheel-pendulum model. The compact upright design uses `Q = diag(2, 200, 8, 5)`, `R = 1`; the hanging design uses `Q = diag(4, 400, 20, 40)`, `R = 1`. `results/A3_gains.json` records the resulting `K`, Riccati matrix `P`, and torque-bound value `c` for the available poses.
 
-$$E=\tfrac12J\dot\theta^2+m_pgd(\cos\theta-1)$$
+The controller runs against the full MuJoCo closed-chain and contact model. `FullModelInverse` copies the current `MjData`, perturbs three symmetric actuator channels (left/right B joints, left/right C joints, and combined wheel torque), finite-differences their effect on two mean hip accelerations and pitch acceleration, and solves for the requested torques. The calculation includes gravity, velocity forces, rotor inertia, wheel-motor reaction through `AO`, and current contacts. Normal control advances the simulation by applied torque; it does not pin the axle, weld the legs, or rewrite the integration state. Hip torque is limited to ±18 N·m and combined wheel torque to ±18 N·m before the shared speed-dependent motor envelope is applied. A differential wheel correction also damps yaw.
 
-吊挂静止时 E = −2 m_p g d（约 −16 J），倒立静止时 E = 0。功率 = 力矩 × 角速度，所以只要力矩方向始终和摆动方向一致，能量就只增不减。控制律：
+## Capture logic and state machine
 
-$$\tau=-\operatorname{sat}\big(k\,(0-E)\,\dot\theta\big)$$
+The state machine is `upright → retract → lower → hang → prepare_swing → swing → catch → extend → upright`, with a `fault` exit for invalid state, excessive lateral displacement, or a phase timeout. Retraction and extension each use 1.5 s joint trajectories. The lower phase lasts 1 s and transfers to hanging control when the wrapped pitch error is below 5° and pitch rate below 0.4 rad/s. The hanging drive controller ramps its speed reference at no more than 0.5 m/s² and includes wheel-friction compensation.
 
-能量差得越多、摆得越快，推得越用力；能量够了就不推了。
+At swing-up capture, A3 checks the compact-pose LQR value around a **moving** reference `[x, 0, ẋ, 0]`:
 
-**bang-bang**：sat 表示不超过电机上限。能量差还很大时，括号里的数远大于上限，输出总是顶格，要么正的最大，要么负的最大，只在摆动换向时切换。这种"开到底 / 反向开到底"的控制就叫 bang-bang。力矩有上限时，最短时间的最优控制通常就是这种形式（庞特里亚金极大值原理）。
+```text
+eᵀ P e < 0.65 c,       c = τmax² / (K P⁻¹ Kᵀ)
+```
 
-![能量法起摆](../README/figures/C3_Swing_Up_BangBang.png)
+Using the current position and speed matters: immediately after a successful flip, the robot may still be moving at about 0.6 m/s. A1.4 s quintic braking profile then updates the reference and adds acceleration-based pitch and wheel-torque feedforward. Requiring a zero-speed equilibrium at the capture instant would reject otherwise catchable flips.
 
-图是在简化模型上算的：
+The ellipsoid bounds requested torque for the corresponding linear feedback law. It does not prove stability of the nonlinear model with contact, saturation, and feedforward. A3 supplements it with closed-loop simulations and a 49-point attraction-region slice. The slice fixes `x = ẋ = 0`; it is neither a four-dimensional global region nor proof for every point on the plotted trajectories.
 
-- 上排，力矩只有 ±2 N·m，比摆的重力矩 8 N·m 小得多，一次推不上去。力矩在 ±2 之间来回切了好几次，能量一级一级往上涨，相图是往外绕的螺旋。约 2.2 s 到顶后交给 LQR。
-- 下排，力矩 ±18 N·m（两个 AK80-9 的额定值），一次就推上去，0.48 s 完成，但轮子要往后跑 0.89 m。
+![A3 mode-switching state machine](results/A3_state_machine.png)
 
-### 吸引域：什么时候把控制权交给 LQR
+## Swing-up comparison
 
-LQR 是按倒立附近线性化设计的，只在倒立附近管用。离得太远（角度太大、转得太快），电机力矩不够，就接不住。所有"LQR 能接住"的初始状态构成的区域叫**吸引域**。
+The comparison below reports full-model results for one nominal trial. Capture time is the time of LQR handoff, not the time when extension is complete. Axle travel is the range of world `x` over the run, including braking; it measures required forward/backward space, not accumulated path length. The hip torque column is the largest absolute value across four joints. “Without AO reaction” is an algebraic load decomposition, not a separate simulation; its peak may occur at a different time from the actual hip peak.
 
-![吸引域](../README/figures/C4_Region_of_Attraction.png)
+| Method | Capture (s) | Actual hip peak (N·m) | Without AO reaction (N·m) | Wheel total peak (N·m) | Axle range incl. braking (m) |
+|---|---:|---:|---:|---:|---:|
+| Energy feedback, 18 N·m wheel cap | 0.426 | 13.77 | 13.36 | 18.00 | 0.545 |
+| Quintic, `T = 0.5 s` | 0.500 | 14.82 | 14.44 | 18.00 | 0.502 |
+| Quintic, `T = 0.8 s` | 0.800 | 16.89 | 15.40 | 13.63 | 0.691 |
+| Quintic, `T = 1.0 s` | 1.000 | 17.39 | 16.77 | 10.90 | 0.865 |
+| Quintic, `T = 1.5 s` | 1.502 | 17.96 | 18.39 | 11.31 | 1.425 |
+| Quintic, `T = 3.0 s` | 3.002 | 17.96 | 18.18 | 18.00 | 4.606 |
 
-每个点是一次仿真，初始状态是（倾角，角速度）；绿色表示 LQR 最后稳住了，红色表示倒了。
+For the tested controller and model, energy feedback captures faster and with less travel than the 1 s trajectory; its actual hip peak is 13.77 N·m, rather than the 25 N·m estimated by the earlier reduced-model comparison. The 1 s trajectory remains the default and also meets the project’s nominal limits. Longer trajectories do not reduce whole-cycle peak torque monotonically because braking and extension add loads, and the 1.5 s and 3 s cases exceed the 1 m travel criterion.
 
-- 力矩上限越小，绿色区域越窄（左 44%，右 65%）。
-- 绿色区域是斜的：往右倾的同时还在往右转，最难救；往右倾但正在往左转回来，反而好救。
-- 蓝框是方形的切换窗口（|θ| < 20°，|θ̇| < 3 rad/s）。两张图里蓝框都有两个角落在红色区域，所以方形窗口本身不安全。
+![Swing-up strategy comparison](results/A3_strategy_comparison.png)
 
-**切换条件改用 V(s) = sᵀPs < c**，其中 P 是 LQR 的 Riccati 解，c = τ_max² / (K·P⁻¹·Kᵀ)。在这个椭圆里，LQR 要的力矩不会超过上限，可以严格证明一定接得住。
+![Energy and phase traces](results/A3_energy_phase.png)
 
-- 参考值：紧凑姿态，Q = diag(2, 200, 1, 5)、R = 1，τ_max = 18 N·m 时 c ≈ 13.9。只有倾角偏差时最多 27.3°，只有角速度时最多 3.59 rad/s。
-- 原来的方框在"倾角和角速度同号"的那个角上 V ≈ 28.4，已经在椭圆外面。
+![Attraction-region slice](results/A3_attraction_region.png)
 
-### 混合系统与状态机
+![Applied torque and braking](results/A3_torques_braking.png)
 
-这个机器人不是一个控制器从头用到尾，而是分好几个模式，每个模式一套控制器，满足某个条件就切换。这类"连续动力学 + 离散切换"的系统叫**混合系统**，工程上用**状态机**实现。
+## Closed-loop results
 
-![状态机](../README/figures/C5_Hybrid_State_Machine.png)
+The nominal demonstrations meet the selected project criteria:
 
-- 方框是模式，箭头是切换条件。
-- 切换的那一刻，当前状态必须在新控制器接得住的范围内（上面的吸引域），否则切换瞬间就会出问题。
-- 实现上就是一个 `mode` 变量加一组判断。重点是把每个切换条件写成能测量的量（角度、速度、接触力、能量）。
+| Check | Result |
+|---|---:|
+| 1 s trajectory capture | 1.000 s |
+| Axle range including braking | 0.865 m |
+| Actual hip peak | 17.39 N·m |
+| Lowering overshoot | 8.48° |
+| Settling below 5° after lowering trajectory | 1.706 s |
+| Hanging drive mean speed / steady pitch error | 1.023 m/s / 0.30° |
+| Full upright–hanging–upright cycle | extension complete at 15.008 s; stable at end of 22 s run |
 
-## 要做的事
+![Lowering and hanging drive](results/A3_lower_hanging_drive.png)
 
-- **状态机**：倒立行驶 → 收腿紧凑 → 放下 → 吊挂（可行驶）→ 起摆 → 紧凑倒立 → 伸腿。每个状态写清楚进入条件和退出条件。
-- **放下（倒立 → 吊挂）**：在紧凑姿态下，让摆受控地向前或向后倒下，用轮子驱动吸收能量，落到吊挂位置时摆动小、没有冲击。
-- **吊挂行驶**：在 θ = π 附近线性化，用 LQR 或极点配置做摆动阻尼和速度跟踪。加速度有上限：机身摆起 30° 时约 1 m/s²，理论上限约 1.9 m/s²。
-- **起摆（吊挂 → 倒立）：重新对比两种翻转方法。** 之前在简化模型上对比过，定了"按轨迹推"。这部分要你们在完整模型上从头再做一遍，用自己的代码确认这个选择：
-  - 做法一，能量法（bang-bang）：按上面的能量控制律来回推，到达吸引域后交给 LQR。
-  - 做法二，按轨迹一次推上去：摆角按五次多项式从 π 走到 0，用时 T；轮子驱动力矩用逆动力学算出的前馈加反馈来跟踪；腿保持紧凑姿态（位置控制加重力和惯性前馈）。T 取几个值（例如 0.5–3 s）比较。
-  - 对比的指标：用时；髋关节力矩峰值（要算上轮子驱动反扭矩经 AO 传来的部分，见 A1 README 的推导要点）；两个轮子驱动合计的力矩；轮子前后行程，包括结束后刹停的距离；成功率。
-  - 慢慢转（T 很大）可以顺带算一下：髋关节负载最小，但轮毂反扭矩会让整车一直加速，跑得很远。
-  - 如果结果和下面的参考值差得多，或者结论变了，在群里说，一起改总 README 里的已定事项。
-- **接住**：起摆后交给 A2 的 LQR，切换条件用 V(s) < c。
-- **汇报用的图**：能量–时间曲线；相图轨迹（叠加吸引域和 V < c 椭圆）；力矩曲线；状态机图；两种翻转方法的对比图。
-- **蒙特卡洛统计**：跑 100 次，随机化初始扰动、地面摩擦（0.4–0.9）和质量（±10%）。
+The two swing-up methods were each run for 100 randomized trials with the same seeds (`0–99`). Initial pitch had 1° standard deviation and pitch rate had 0.05 rad/s standard deviation. Ground friction was sampled uniformly from 0.4–0.9, while mass and inertia were scaled together by a uniform factor from 0.9–1.1. The trials retained the shared motor-friction and rotor-inertia settings and did not add sensor noise.
 
-## 参考值（简化模型上的估算，用来核对）
+| Method | Stabilized / 100 | Passed all swing-up criteria / 100 | Worst capture (s) | Maximum axle range (m) | Maximum actual hip torque (N·m) |
+|---|---:|---:|---:|---:|---:|
+| Quintic, `T = 1 s` | 100 | 100 | 1.000 | 0.890 | 18.00 |
+| Energy feedback | 100 | 100 | 0.438 | 0.564 | 15.03 |
 
-两种翻转方法（髋关节额定 18 N·m；两个轮子驱动合计额定 18 N·m、峰值 44 N·m）：
+These are observed rates over 100 trials, not guarantees over all initial conditions or model uncertainty. Each standalone swing-up trial records 7 s, including capture, braking, and extension. Success requires capture, final pitch below 5°, final speed below 0.08 m/s, pitch rate below 0.15 rad/s, and no non-tire ground contact. The stricter acceptance metric also requires capture in under 2 s, axle range under 1 m, and actual hip torque no greater than 18 N·m. Raw CSV files retain the final residual speed; “stopped” uses the stated threshold, not exact zero speed.
 
-| 做法 | 用时 | 髋关节（不含反扭矩） | 髋关节（含轮毂反扭矩） | 轮毂合力矩 | 轮子行程 |
-|---|---|---|---|---|---|
-| 能量法 ±18 N·m | 0.48 s | 20.0 | 25.0 | 18.0 | 向后 0.89 m |
-| 能量法 ±44 N·m | 0.46 s | 27.4 | 40.7 | 43.3 | 向后 0.87 m |
-| 按轨迹 T = 0.5 s | 0.50 s | 18.6 | 28.8 | 18.8 | 向前 0.20 m，再刹停约 0.14 m |
-| 按轨迹 T = 0.8 s | 0.80 s | 13.9 | 19.3 | 11.2 | 向前 0.31 m，再刹停约 0.26 m |
-| 按轨迹 T = 1.0 s | 1.00 s | 13.0 | 17.1 | 9.8 | 向前 0.42 m，再刹停约 0.38 m |
-| 按轨迹 T = 1.5 s | 1.50 s | 12.2 | 14.9 | 8.7 | 向前 0.78 m，再刹停约 0.78 m |
-| 按轨迹 T = 3.0 s | 3.00 s | 11.9 | 13.7 | 8.2 | 向前 2.75 m，再刹停约 2.96 m |
+![Monte Carlo swing-up results](results/A3_monte_carlo.png)
 
-力矩单位 N·m。能量法快，但经过最低点时转得快（约 11 rad/s），重力加离心力让髋关节超过额定；改收腿深度也压不下来。慢慢转髋关节最轻松，但跑得太远。T ≈ 1 s 两头都能接受，所以暂定它。
+## Integration and files
 
-能量法在不同力矩上限下的起摆情况：
+`ModeSwitcher.step(obs, command)` returns joint torque, left/right wheel torque, and the current mode. Commands include `{'target': 'hang'}`, `{'v_ref': 1.0}`, and `{'target': 'upright'}`. When already hanging, `hang_drive_ctrl(obs, v_ref)` exposes the wheel-drive part used by A4. The default balance controller is local to A3; a compatible balance callback and matching `K/P` file can be supplied. The callback and `K/P` must describe the same feedback law so that the capture ellipsoid remains consistent.
 
-| 轮毂合力矩上限 | 起摆用时 | 轮子前后行程 | 备注 |
-|---|---|---|---|
-| 18 N·m | 0.48 s | 0.89 m | |
-| 2 N·m | 2.2 s | 0.21 m | 要荡好几下 |
-| 1 N·m | — | — | 起不来 |
-
-## 交付
-
-- 状态机和各模式的控制器代码；
-- 视频：放下、吊挂行驶、起摆各一段，再加一段完整的"倒立 → 吊挂 → 倒立"；
-- 上面列的几张图，以及两种翻转方法的对比表；
-- 蒙特卡洛统计表。
-
-## 验收标准
-
-- 起摆成功率 ≥ 95%，用时 < 2 s，轮子前后行程（含刹停）< 1 m，髋关节力矩不超过额定 18 N·m；
-- 放下时，吊挂位置的过冲摆角 < 30°，并在 2 s 内衰减到 < 5°；
-- 吊挂行驶 1 m/s 时，稳态摆角 < 10°。
-
-## 风险和备选
-
-| 风险 | 备选 |
+| File | Purpose |
 |---|---|
-| 吊挂时关节持续 9.4 N·m，电机发热 | 吊挂时把 O 点放低到 (0, −170) mm，力矩降到 8.5 N·m，代价是离地只剩 70 mm |
-| AK80-9 实测力矩不够 | 起摆用能量法，合计只有 4 N·m 也能起摆，只是要多荡几下 |
+| `code/controllers.py` | Full-model inverse controller, LQR fallback, swing-up methods, state machine |
+| `code/experiments.py` | Comparison trials, randomized trials, demonstrations, traces, event logs, and videos |
+| `code/basin.py` | 49-point full-model attraction-region slice |
+| `code/plot_results.py` | Plots and summary JSON from saved runs |
+| `code/test_controllers.py` | Controller and trajectory checks |
+| `results/A3_comparison.csv` | Nominal swing-up comparison |
+| `results/A3_demos.csv` | Lowering, drive, swing-up, and cycle metrics |
+| `results/A3_monte_carlo*.csv` | Per-trial randomized results |
+| `results/A3_*_trace.csv`, `*_events.json` | Control-cycle traces and observed mode transitions |
+| `results/A3_*.mp4` | Recorded MuJoCo demonstrations |
 
-## A3 实现与实测结果（2026-11-29）
+## Reproducing the results
 
-上文保留原任务和简化模型参考值。以下是本目录新增代码在共享 **完整 3D MuJoCo 闭链模型**上的结果；没有固定轮轴、焊死腿、改写运动过程中的 qpos，也没有修改共享模型、参数或 A1/A2/A4 文件。
-
-### 文件与运行
-
-| 文件 | 内容 |
-|---|---|
-| `code/controllers.py` | 状态机、五次轨迹、完整模型局部逆动力学、能量法、倒立 LQR 和吊挂速度控制 |
-| `code/experiments.py` | 六组翻转对比、随机测试、四个演示；输出原始 CSV、切换事件及 MP4 |
-| `code/basin.py` | 49 个完整模型仿真的吸引域切片，初始 x=v=0 |
-| `code/plot_results.py` | 根据原始记录生成汇报图、统计汇总 JSON |
-| `code/test_controllers.py` | 轨迹边界、闭环极点、P 正定性、椭球力矩界和角度环绕检查 |
-| `results/` | 本次实际运行的图、视频、逐步记录、对比表和统计表，文件均带 A3 前缀 |
-
-在仓库根目录运行（Python 3.12 或更新版本）：
+From the repository root, install the A3 dependencies listed in [`code/requirements.txt`](code/requirements.txt), then run:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r A3_Mode_Switching/code/requirements.txt
-$py = '.\.venv\Scripts\python.exe'
-& $py -m unittest discover -s A3_Mode_Switching/code
-& $py A3_Mode_Switching/code/experiments.py --suite compare
-& $py A3_Mode_Switching/code/experiments.py --suite monte-carlo --method trajectory --trials 100 --workers 4
-& $py A3_Mode_Switching/code/experiments.py --suite monte-carlo --method energy --trials 100 --workers 4
-& $py A3_Mode_Switching/code/experiments.py --suite demos --video
-& $py A3_Mode_Switching/code/basin.py
-& $py A3_Mode_Switching/code/plot_results.py
+python A3_Mode_Switching/code/experiments.py --suite compare
+python A3_Mode_Switching/code/experiments.py --suite monte-carlo --method trajectory --trials 100 --workers 4
+python A3_Mode_Switching/code/experiments.py --suite monte-carlo --method energy --trials 100 --workers 4
+python A3_Mode_Switching/code/experiments.py --suite demos --video
+python A3_Mode_Switching/code/basin.py
+python A3_Mode_Switching/code/plot_results.py
 ```
 
-脚本也可在 A3 目录直接运行，例如 `python code/experiments.py --suite smoke`。本次实际环境位于仓库外的 `C:\VScode\.venvs\me239-a3`，不纳入 Git；使用 MuJoCo 4.0.1、NumPy 2.5.5、SciPy 1.18.1、Matplotlib 3.11.2。视频逐帧编码，避免把整个视频保存在内存中。随机试验限制每个进程的 BLAS 线程数，支持 Windows 多进程。
-
-### 控制方法与符号
-
-状态使用 `sim.wip_state(obs) = [x, theta, v, omega]`，0 为倒立，±π 为吊挂。角度误差统一环绕到 [-π, π)。所有几何、质量、惯量和电机上下限从共享参数接口读取。
-
-`FullModelInverse` 在复制的 `MjData` 上求解实际闭链与接触的正动力学，以三个对称输入通道（每侧 B、每侧 C、两轮合力矩）对两个髋关节加速度及俯仰加速度的局部响应，反求所需力矩。目标含关节位置/速度反馈、五次轨迹的速度与加速度前馈；固定腿形的转动阶段含重力、惯性、转子惯量和 AO 反扭矩。左右腿另加同步反馈，轮子另加偏航反馈。只在初始条件设置时写入状态，正常控制仅施加力矩。
-
-实际髋关节输出显式限制在额定 ±18 N·m；对称轮毂合力矩限制在额定 ±18 N·m，随后仍经过共享接口的电机转速包络限幅。随机试验中的部分未限幅请求超过 18 N·m，`hip_requested_peak_Nm` 如实保留该值；验收依据限幅后实际施加的力矩和实际运动表现，不能把请求值与输出值混为一谈。
-
-能量法使用任务中的能量反馈，零速度附近施加小的定向启动偏置，避免吊挂静止点永远输出零。轨迹法分别使用 T=0.5、0.8、1、1.5、3 s 的五次曲线。放下使用 1 s 的反向五次曲线。
-
-起摆末端以**移动平衡点** `[x_current, 0, v_current, 0]` 计算 `eᵀPe < 0.65c`，随后切换到紧凑倒立 LQR，以 1.4 s 五次速度曲线制动，加入加速度对应的倾角、倾角速度及轮毂力矩前馈。不能将起摆后仍有约 0.6 m/s 的状态直接当作静止平衡点，否则会错误地拒绝接管。吊挂速度参考限制为 0.5 m/s²，并加轮毂摩擦补偿。
-
-**椭球的适用范围：** `c=τ_max²/(KP⁻¹Kᵀ)` 给出线性反馈 `-Ke` 的力矩界；它本身不证明完整非线性模型、有摩擦接触及前馈控制时必然稳定。上文背景中“一定接得住”的表述不能直接推广到完整模型。这里通过完整模型的随机试验及 49 点吸引域切片补充验证；切片不等于四维全局吸引域。图中的椭球切片固定 x=v=0，叠加的运动轨迹通常不满足该切片条件。
-
-### 状态机进入与退出条件
-
-| 状态 | 进入条件 | 动作与退出条件 |
-|---|---|---|
-| `upright` | 初始站姿，或伸腿完成 | 站姿 LQR；收到 `target='hang'` 后进入收腿 |
-| `retract` | 倒立收到吊挂指令 | 1.5 s 收至紧凑；关节误差 <0.025 rad、摆角速度 <0.4 rad/s 后放下 |
-| `lower` | 收腿完成 | 1 s 受控放下；吊挂误差 <5°、摆角速度 <0.4 rad/s 后交给吊挂控制 |
-| `hang` | 放下完成或指定吊挂初态 | 平滑变为吊挂腿形，阻尼与限加速度行驶；收到 `target='upright'` 后准备起摆 |
-| `prepare_swing` | 吊挂收到倒立指令 | 1.5 s 收腿；同样检查关节误差与角速度后起摆 |
-| `swing` | 紧凑吊挂 | 能量法或五次轨迹；满足移动参考椭球条件后接住，轨迹法还要求达到 T |
-| `catch` | 接管条件满足 | 紧凑 LQR 和制动前馈；至少 2 s、速度 <0.08 m/s、倾角 <0.08 rad 后伸腿 |
-| `extend` | 紧凑倒立且速度已降低 | 1.5 s 伸腿；关节误差与角速度满足阈值后进入倒立行驶 |
-| `fault` | 非有限状态、侧向偏移 >0.5 m，或放下/起摆阶段超过 8 s | 零力矩终止该次试验；这是仿真故障出口，不是硬件急停设计 |
-
-![状态机](results/A3_state_machine.png)
-
-### 接口与 A2/A4 交接
-
-```python
-from controllers import ModeSwitcher, Mode
-
-switcher = ModeSwitcher(sim)             # 默认倒立初态、1 s 轨迹起摆
-tau_joint, tau_wheel, mode = switcher.step(obs, {'target': 'hang'})
-tau_joint, tau_wheel, mode = switcher.step(obs, {'v_ref': 1.0})
-tau_joint, tau_wheel, mode = switcher.step(obs, {'target': 'upright'})
-
-# 已处于吊挂时，向 A4 提供的绑定接口：
-hang_controller = ModeSwitcher(sim, initial=Mode.HANG)
-tau_wheel_total = hang_controller.hang_drive_ctrl(obs, v_ref=1.0)
-```
-
-命令按控制周期持续传入，返回轮子力矩是 `[left, right]`，关节力矩顺序与共享接口一致。`initial` 必须与仿真的实际初态匹配。
-
-A2 当前只有 README，尚无可导入的平衡控制器，因此本实现提供本地兼容 LQR。`results/A3_gains.json` 导出各腿形的 K、P、c。A2 就绪后可传入 `balance_ctrl=callback, gains_file=path`，文件顶层键为 `stand`、`compact`，各含 K、P；回调签名为 `(obs, s_ref, leg_pose)`。接住和倒立行驶调用此回调；A3 的制动前馈和轮毂摩擦补偿仍在外层，接入 A2 时应避免重复添加。回调与 K/P 必须对应同一个反馈律，不能只替换回调而保留不匹配的椭球。
-
-### 翻转对比与验收
-
-以下为完整模型实际记录，髋关节列为四个关节的最大绝对值，轮毂列为两轮力矩之和的最大绝对值。所有用时均为**接管时刻**，不是伸腿或完全停车用时。
-
-| 方法 | 接管 s | 髋关节峰值 N·m | 去除 AO 反扭矩项后 N·m | 轮毂合力矩峰值 N·m | 含制动行程 m |
-|---|---:|---:|---:|---:|---:|
-| 能量法，合力矩限制 18 | 0.426 | 13.77 | 13.36 | 18.00 | 0.545 |
-| 轨迹 T=0.5 s | 0.500 | 14.82 | 14.44 | 18.00 | 0.502 |
-| 轨迹 T=0.8 s | 0.800 | 16.89 | 15.40 | 13.63 | 0.691 |
-| 轨迹 T=1.0 s | 1.000 | 17.39 | 16.77 | 10.90 | 0.865 |
-| 轨迹 T=1.5 s | 1.502 | 17.96 | 18.39 | 11.31 | 1.425 |
-| 轨迹 T=3.0 s | 3.002 | 17.96 | 18.18 | 18.00 | 4.606 |
-
-“去除 AO 项”按每侧实际轮毂力矩及有限差分角速度雅可比计算 `tau_joint - Jomega_AO.T*tau_wheel`，是同一时刻载荷的代数分解，不是再次运行一个没有反作用力的模型。两个峰值可能发生在不同时间，不能直接相减。完整力矩含摩擦、跟踪反馈及后续制动、伸腿，因而不应直接等同于上文简化模型的准静态估算。
-
-**结论发生了变化：** 本完整模型与本控制器下，能量法没有出现参考表中 25 N·m 的髋关节峰值，名义工况比 1 s 轨迹更快、行程更短。慢轨迹的完整过程峰值也没有随 T 单调降低，后续制动和伸腿同样会产生负载。不能沿用“能量法一定超额定”的结论。为便于与总 README 既定方案集成，默认保留 1 s 轨迹，同时交付可切换的能量法；该差异应由组内结合 A1 模型与 A2 控制器复核，再决定是否修改总 README。没有代替用户向群里发送消息，也未擅自修改共享结论。
-
-![翻转方法对比](results/A3_strategy_comparison.png)
-![能量与相图](results/A3_energy_phase.png)
-![吸引域切片](results/A3_attraction_region.png)
-![实际力矩与制动](results/A3_torques_braking.png)
-
-| 名义工况验收项 | 实测 | 判定 |
-|---|---:|---|
-| 1 s 轨迹起摆接管 <2 s | 1.000 s | 通过 |
-| 起摆含制动行程 <1 m | 0.865 m | 通过 |
-| 髋关节峰值 ≤18 N·m | 17.39 N·m | 通过 |
-| 放下过冲 <30° | 8.48° | 通过 |
-| 放下后 2 s 内衰减至 <5° | 1.706 s | 通过 |
-| 吊挂约 1 m/s 时稳态摆角 <10° | 0.30°，平均速度 1.023 m/s | 通过 |
-| 完整循环回到倒立 | 15.008 s 完成伸腿，22 s 视频结束时稳定 | 通过 |
-
-放下的衰减时间从放下五次曲线结束计算；过冲取此后整个记录中的吊挂角误差最大值，衰减时间取最后一次超过 5° 的时刻。吊挂稳态统计窗口为 13–15 s。完整循环总行程 1.810 m 包含放下与返回两个动作，不能拿它与单次起摆的 1 m 指标直接比较。
-
-![放下及吊挂行驶](results/A3_lower_hanging_drive.png)
-
-### 随机测试与指标口径
-
-轨迹法和能量法各进行 100 次相同种子的随机试验，逐次结果分别保存在 `results/A3_monte_carlo.csv` 和 `results/A3_monte_carlo_energy.csv`。种子 0–99；初始角度扰动为标准差 1° 的高斯分布，初始俯仰角速度扰动标准差 0.05 rad/s；摩擦均匀分布于 0.4–0.9，整机质量与惯量统一乘以均匀分布于 0.9–1.1 的系数。仿真使用共享默认电机摩擦及转子惯量，未加入传感器噪声；这些结果针对当前预算质量模型。
-
-| 方法 | 成功 / 试验数 | 同时通过全部起摆指标 | 最差接管 s | 最大行程 m | 最大实际髋力矩 N·m |
-|---|---:|---:|---:|---:|---:|
-| 1 s 轨迹 | 100/100 | 100/100 | 1.000 | 0.890 | 18.00 |
-| 能量法 | 100/100 | 100/100 | 0.438 | 0.564 | 15.03 |
-
-两种方法分布及精确数值见 `results/A3_summary.json`、下图和原始 CSV。百分比为本组有限试验的观测值。
-
-每次单独起摆记录 7 s，包含接管、制动及伸腿。`travel_m` 使用整个记录中**实际轮轴世界 X 坐标的最大值减最小值**，不是编码器推算的净位移，也不以简化公式代替制动过程；它表示所需前后空间，不表示路径累计长度。成功要求已接管、末态倾角 <5°、末态速度 <0.08 m/s、末态角速度 <0.15 rad/s，且没有非轮胎的地面接触。`acceptance` 还要求接管 <2 s、行程 <1 m、实际髋关节力矩 ≤18 N·m。原始 CSV 保留末态残余速度，未把阈值意义的“停车”写成严格零速度。
-
-![蒙特卡洛统计](results/A3_monte_carlo.png)
-
-### 视频与原始证据
-
-- [放下视频](results/A3_lower.mp4)
-- [吊挂行驶视频](results/A3_drive.mp4)
-- [起摆视频](results/A3_swing.mp4)
-- [完整倒立—吊挂—倒立循环](results/A3_cycle.mp4)
-- [两种方法及不同 T 的对比表](results/A3_comparison.csv)
-- [演示指标表](results/A3_demos.csv)
-- [轨迹法 100 次统计表](results/A3_monte_carlo.csv)
-- [能量法 100 次统计表](results/A3_monte_carlo_energy.csv)
-
-视频均来自完整模型实际积分画面，标注仿真时间和模式；没有以关键帧动画替代控制结果。所有 `*_trace.csv` 是逐控制周期记录，`*_events.json` 记录实际模式切换时刻。
+The shared simulation and A3 result files use the current parameter and mass-budget model. Repeating these runs regenerates the traces, plots, JSON summaries, and videos in `results/`.
