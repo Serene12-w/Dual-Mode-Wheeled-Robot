@@ -10,9 +10,9 @@ A University of California, Berkeley ME 139 course project on a two-wheel, five-
 
 | Part | Team member | Responsibility |
 |---|---|---|
-| **A1 — Design and modeling** | **Zhiming Xu** | Linkage sizing, kinematics and dynamics, geometry checks, shared parameters, CAD, and the common MuJoCo model. |
-| **A2 — Balance and suspension** | **Xinyue Zhang** | Upright balance, speed tracking, IMU-based leg control, active suspension, and straight-line control. |
-| **A3 — Mode switching** | **Ke Geng** | Hybrid state machine, upright/hanging transitions, hanging-mode driving, swing-up, braking, and capture. |
+| **A1 — Design and modeling** | **[Zhiming Xu](https://github.com/xzm320)** | Linkage sizing, kinematics and dynamics, geometry checks, shared parameters, CAD, and the common MuJoCo model. |
+| **A2 — Balance and suspension** | **[Xinyue Zhang](https://github.com/Serene12-w)** | Upright balance, speed tracking, IMU-based leg control, active suspension, and straight-line control. |
+| **A3 — Mode switching** | **[Ke Geng](https://github.com/Bahatiii)** | Hybrid state machine, upright/hanging transitions, hanging-mode driving, swing-up, braking, and capture. |
 | **A4 — Stair climbing** | **Hengrui Zhao** | Three-point stair planner, contact-force checks, sequential wheel lifting, and stair validation. |
 
 ## Robot Architecture and Operation
