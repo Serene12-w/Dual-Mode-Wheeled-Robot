@@ -14,6 +14,17 @@ sys.path.insert(0, str(ROOT / "00_Shared/model"))
 from build_mjcf import FiveBar  # noqa: E402
 
 
+def discrete_lqr(a, b, dt, q=Q, r=1.0):
+    """Solve the same second-order-discretized four-state LQR used by A2."""
+    ad = np.eye(4) + a * dt + a @ a * dt**2 / 2
+    bd = (np.eye(4) * dt + a * dt**2 / 2) @ b
+    r_matrix = np.array([[float(r)]])
+    riccati = solve_discrete_are(ad, bd, np.asarray(q, float), r_matrix)
+    gain = np.linalg.solve(r_matrix + bd.T @ riccati @ bd,
+                           bd.T @ riccati @ ad).ravel()
+    return ad, bd, gain, riccati
+
+
 def main():
     params = json.loads((ROOT / "00_Shared/Robot_Parameters_V2.json").read_text(encoding="utf-8"))
     p = params["parameters"]
@@ -27,10 +38,7 @@ def main():
         d = compact["d"] + fraction * (stand["d"] - compact["d"])
         inertia = compact["Ip"] + fraction * (stand["Ip"] - compact["Ip"])
         a, b = linear_model(d, inertia)
-        ad = np.eye(4) + a * dt + a @ a * dt**2 / 2
-        bd = (np.eye(4) * dt + a * dt**2 / 2) @ b
-        riccati = solve_discrete_are(ad, bd, Q, np.array([[1.0]]))
-        gain = np.linalg.solve(1 + bd.T @ riccati @ bd, bd.T @ riccati @ ad).ravel()
+        _, _, gain, riccati = discrete_lqr(a, b, dt)
         rows.append(dict(leg_z_m=float(compact_z + fraction * (stand_z - compact_z)),
                          d_m=float(d), Ip_kgm2=float(inertia), K=gain.tolist(), P=riccati.tolist()))
     wheel_model = params["motors"][params["wheel_hub"].split(" (")[0]]["model"]

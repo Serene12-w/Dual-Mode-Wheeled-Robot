@@ -1,0 +1,540 @@
+{
+  "model": "upright four-state nonlinear wheel inverted pendulum at stand pose",
+  "method": "discrete LQR with the same second-order discretization as make_gains.py",
+  "protocol": {
+    "duration_s": 8.0,
+    "acceleration_m_s2": 0.5,
+    "target_speed_m_s": 1.5,
+    "push_N": 30.0,
+    "push_duration_s": 0.1,
+    "push_start_s": 2.0,
+    "total_wheel_torque_limit_Nm": 18.0,
+    "dt_s": 0.002
+  },
+  "q_diagonal": [
+    1.0,
+    "q_theta",
+    1.0,
+    1.0
+  ],
+  "q_theta_values": [
+    25.0,
+    50.0,
+    100.0,
+    200.0,
+    400.0
+  ],
+  "r_values": [
+    0.25,
+    0.5,
+    1.0,
+    2.0,
+    4.0
+  ],
+  "baseline": {
+    "q_theta": 100.0,
+    "r": 1.0
+  },
+  "cases": [
+    {
+      "q_theta": 25.0,
+      "r": 0.25,
+      "K": [
+        -1.9671972131174547,
+        -41.26535291870903,
+        -6.066904566677518,
+        -6.788762707095444
+      ],
+      "max_closed_loop_pole_magnitude": 0.9991742060115487,
+      "tracking": {
+        "speed_rms_3_to_8": 0.10835204816192127,
+        "speed_rms_7_to_8": 0.06673912979672617,
+        "position_rms_3_to_8_m": 0.23635009740147475,
+        "peak_position_error_m": 0.3030575749965623,
+        "peak_pitch_deg": 12.051173620379883,
+        "peak_total_wheel_torque_Nm": 6.7688447524018445,
+        "final_speed_error_m_s": 0.06072299394985392
+      }
+    },
+    {
+      "q_theta": 25.0,
+      "r": 0.5,
+      "K": [
+        -1.3923239877174696,
+        -38.99403613209244,
+        -4.803504993093484,
+        -6.238266445557615
+      ],
+      "max_closed_loop_pole_magnitude": 0.9992925977174789,
+      "tracking": {
+        "speed_rms_3_to_8": 0.11730101815818325,
+        "speed_rms_7_to_8": 0.06906267472699064,
+        "position_rms_3_to_8_m": 0.2741024728247425,
+        "peak_position_error_m": 0.3374829209940433,
+        "peak_pitch_deg": 12.293346780804988,
+        "peak_total_wheel_torque_Nm": 6.640102012222533,
+        "final_speed_error_m_s": 0.06801708903898862
+      }
+    },
+    {
+      "q_theta": 25.0,
+      "r": 1.0,
+      "K": [
+        -0.9850576568278698,
+        -37.56141128789637,
+        -3.8667466181308363,
+        -5.880731291950479
+      ],
+      "max_closed_loop_pole_magnitude": 0.9994019851022321,
+      "tracking": {
+        "speed_rms_3_to_8": 0.12600290701961497,
+        "speed_rms_7_to_8": 0.06216870880282082,
+        "position_rms_3_to_8_m": 0.3151834660143253,
+        "peak_position_error_m": 0.37867776220790006,
+        "peak_pitch_deg": 12.459691215193043,
+        "peak_total_wheel_torque_Nm": 6.532786420466658,
+        "final_speed_error_m_s": 0.06692714586132231
+      }
+    },
+    {
+      "q_theta": 25.0,
+      "r": 2.0,
+      "K": [
+        -0.6967640279353076,
+        -36.62502305937435,
+        -3.1505281856300327,
+        -5.639566689716234
+      ],
+      "max_closed_loop_pole_magnitude": 0.9994976193126661,
+      "tracking": {
+        "speed_rms_3_to_8": 0.13502081734519453,
+        "speed_rms_7_to_8": 0.04582625775231252,
+        "position_rms_3_to_8_m": 0.356056809242104,
+        "peak_position_error_m": 0.42797975873974625,
+        "peak_pitch_deg": 12.559828005526308,
+        "peak_total_wheel_torque_Nm": 6.440729028603386,
+        "final_speed_error_m_s": 0.0556631148174862
+      }
+    },
+    {
+      "q_theta": 25.0,
+      "r": 4.0,
+      "K": [
+        -0.4927829139391803,
+        -35.98302904500285,
+        -2.5887608491406073,
+        -5.469127233632003
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995789204842326,
+      "tracking": {
+        "speed_rms_3_to_8": 0.14489469036270927,
+        "speed_rms_7_to_8": 0.023118200835638522,
+        "position_rms_3_to_8_m": 0.39383968901034255,
+        "peak_position_error_m": 0.48713517353580826,
+        "peak_pitch_deg": 12.61108593705962,
+        "peak_total_wheel_torque_Nm": 6.360152223284791,
+        "final_speed_error_m_s": 0.03568738659686321
+      }
+    },
+    {
+      "q_theta": 50.0,
+      "r": 0.25,
+      "K": [
+        -1.966441983516299,
+        -43.44001154293123,
+        -6.303621115068497,
+        -6.963199785956557
+      ],
+      "max_closed_loop_pole_magnitude": 0.9992255693368551,
+      "tracking": {
+        "speed_rms_3_to_8": 0.1065021064018577,
+        "speed_rms_7_to_8": 0.06552482535444988,
+        "position_rms_3_to_8_m": 0.24195148415886153,
+        "peak_position_error_m": 0.3041391637252753,
+        "peak_pitch_deg": 11.950059731936319,
+        "peak_total_wheel_torque_Nm": 6.798122861292878,
+        "final_speed_error_m_s": 0.06134154100830935
+      }
+    },
+    {
+      "q_theta": 50.0,
+      "r": 0.5,
+      "K": [
+        -1.3920078389833763,
+        -40.203459021375885,
+        -4.922088615750539,
+        -6.337535735579263
+      ],
+      "max_closed_loop_pole_magnitude": 0.999318877939043,
+      "tracking": {
+        "speed_rms_3_to_8": 0.11574933743789842,
+        "speed_rms_7_to_8": 0.06683094029189439,
+        "position_rms_3_to_8_m": 0.2772669273529899,
+        "peak_position_error_m": 0.33831966741676567,
+        "peak_pitch_deg": 12.21826107241609,
+        "peak_total_wheel_torque_Nm": 6.656041438299308,
+        "final_speed_error_m_s": 0.06687768879460321
+      }
+    },
+    {
+      "q_theta": 50.0,
+      "r": 1.0,
+      "K": [
+        -0.984933529849262,
+        -38.20761332742628,
+        -3.9227388320560492,
+        -5.934023160348542
+      ],
+      "max_closed_loop_pole_magnitude": 0.9994142214200735,
+      "tracking": {
+        "speed_rms_3_to_8": 0.12498162803380725,
+        "speed_rms_7_to_8": 0.060163488456937635,
+        "position_rms_3_to_8_m": 0.3166958447252375,
+        "peak_position_error_m": 0.37943115109426717,
+        "peak_pitch_deg": 12.411460636372388,
+        "peak_total_wheel_torque_Nm": 6.5408904382816555,
+        "final_speed_error_m_s": 0.06538847427019201
+      }
+    },
+    {
+      "q_theta": 50.0,
+      "r": 2.0,
+      "K": [
+        -0.6967172823199207,
+        -36.961250443488396,
+        -3.175908659342423,
+        -5.667125520610979
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995030047527648,
+      "tracking": {
+        "speed_rms_3_to_8": 0.13444901947235968,
+        "speed_rms_7_to_8": 0.04452784585955357,
+        "position_rms_3_to_8_m": 0.35667384539456654,
+        "peak_position_error_m": 0.42863980425615367,
+        "peak_pitch_deg": 12.532204927604695,
+        "peak_total_wheel_torque_Nm": 6.444847879423779,
+        "final_speed_error_m_s": 0.05448426884933877
+      }
+    },
+    {
+      "q_theta": 50.0,
+      "r": 4.0,
+      "K": [
+        -0.4927657441156711,
+        -36.15518792050337,
+        -2.5999696745872845,
+        -5.48307620093086
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995812223143881,
+      "tracking": {
+        "speed_rms_3_to_8": 0.14459817255789684,
+        "speed_rms_7_to_8": 0.02246884536434725,
+        "position_rms_3_to_8_m": 0.3940608435986622,
+        "peak_position_error_m": 0.4876664945873941,
+        "peak_pitch_deg": 12.596322583309451,
+        "peak_total_wheel_torque_Nm": 6.3623038738215225,
+        "final_speed_error_m_s": 0.03499307355705783
+      }
+    },
+    {
+      "q_theta": 100.0,
+      "r": 0.25,
+      "K": [
+        -1.9651538742146206,
+        -47.262779575265085,
+        -6.6991586171472495,
+        -7.259195693721274
+      ],
+      "max_closed_loop_pole_magnitude": 0.999295850126643,
+      "tracking": {
+        "speed_rms_3_to_8": 0.10409466189796207,
+        "speed_rms_7_to_8": 0.06262243828394883,
+        "position_rms_3_to_8_m": 0.25158177967281253,
+        "peak_position_error_m": 0.3079532962842162,
+        "peak_pitch_deg": 11.798194929374775,
+        "peak_total_wheel_torque_Nm": 7.480766260231474,
+        "final_speed_error_m_s": 0.06105945652869571
+      }
+    },
+    {
+      "q_theta": 100.0,
+      "r": 0.5,
+      "K": [
+        -1.3914377982836361,
+        -42.42778729501644,
+        -5.132924720380434,
+        -6.51597331633512
+      ],
+      "max_closed_loop_pole_magnitude": 0.9993601731877358,
+      "tracking": {
+        "speed_rms_3_to_8": 0.11344177248803054,
+        "speed_rms_7_to_8": 0.06279105135469808,
+        "position_rms_3_to_8_m": 0.28304697995093586,
+        "peak_position_error_m": 0.34082491802049475,
+        "peak_pitch_deg": 12.095625565898949,
+        "peak_total_wheel_torque_Nm": 6.692757398428959,
+        "final_speed_error_m_s": 0.06452107858713063
+      }
+    },
+    {
+      "q_theta": 100.0,
+      "r": 1.0,
+      "K": [
+        -0.9847000840049026,
+        -39.43735060448826,
+        -4.027111593459322,
+        -6.034076406135949
+      ],
+      "max_closed_loop_pole_magnitude": 0.99943550356611,
+      "tracking": {
+        "speed_rms_3_to_8": 0.12328618271523183,
+        "speed_rms_7_to_8": 0.05653028074996283,
+        "position_rms_3_to_8_m": 0.319602795893934,
+        "peak_position_error_m": 0.38124631988425417,
+        "peak_pitch_deg": 12.326547119289087,
+        "peak_total_wheel_torque_Nm": 6.556757762190574,
+        "final_speed_error_m_s": 0.06253261921599185
+      }
+    },
+    {
+      "q_theta": 100.0,
+      "r": 2.0,
+      "K": [
+        -0.6966269293948735,
+        -37.615413344697025,
+        -3.2247083003219137,
+        -5.7203452588838575
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995129895090221,
+      "tracking": {
+        "speed_rms_3_to_8": 0.13342229796992178,
+        "speed_rms_7_to_8": 0.04209693443550805,
+        "position_rms_3_to_8_m": 0.35790418339075714,
+        "peak_position_error_m": 0.4300481524563935,
+        "peak_pitch_deg": 12.480543282610636,
+        "peak_total_wheel_torque_Nm": 6.4530682039037925,
+        "final_speed_error_m_s": 0.05226050576715591
+      }
+    },
+    {
+      "q_theta": 100.0,
+      "r": 4.0,
+      "K": [
+        -0.4927320226793497,
+        -36.494492761685244,
+        -2.621918718496135,
+        -5.510459803291271
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995856475902659,
+      "tracking": {
+        "speed_rms_3_to_8": 0.14403875448793918,
+        "speed_rms_7_to_8": 0.021227331946434322,
+        "position_rms_3_to_8_m": 0.3945118237031559,
+        "peak_position_error_m": 0.4887489810793415,
+        "peak_pitch_deg": 12.567833345768367,
+        "peak_total_wheel_torque_Nm": 6.366609525948852,
+        "final_speed_error_m_s": 0.03365248041162716
+      }
+    },
+    {
+      "q_theta": 200.0,
+      "r": 0.25,
+      "K": [
+        -1.9631156849833706,
+        -53.604465571293964,
+        -7.3074383563353935,
+        -7.724291602910826
+      ],
+      "max_closed_loop_pole_magnitude": 0.999378687401769,
+      "tracking": {
+        "speed_rms_3_to_8": 0.10168091312581184,
+        "speed_rms_7_to_8": 0.05691377224184124,
+        "position_rms_3_to_8_m": 0.2666702270819703,
+        "peak_position_error_m": 0.317340121331914,
+        "peak_pitch_deg": 11.59716622035157,
+        "peak_total_wheel_torque_Nm": 8.664972971505023,
+        "final_speed_error_m_s": 0.058490647057127365
+      }
+    },
+    {
+      "q_theta": 200.0,
+      "r": 0.5,
+      "K": [
+        -1.3904734466658768,
+        -46.31858244523242,
+        -5.481943784688575,
+        -6.816420085935302
+      ],
+      "max_closed_loop_pole_magnitude": 0.9994169028417781,
+      "tracking": {
+        "speed_rms_3_to_8": 0.11064985610336593,
+        "speed_rms_7_to_8": 0.05607293247989113,
+        "position_rms_3_to_8_m": 0.29289457160368065,
+        "peak_position_error_m": 0.34723153798353046,
+        "peak_pitch_deg": 11.917132876626319,
+        "peak_total_wheel_torque_Nm": 7.430042028439436,
+        "final_speed_error_m_s": 0.06000454722169146
+      }
+    },
+    {
+      "q_theta": 200.0,
+      "r": 1.0,
+      "K": [
+        -0.9842807818944477,
+        -41.693429763134226,
+        -4.211772605716439,
+        -6.213265599485373
+      ],
+      "max_closed_loop_pole_magnitude": 0.9994690224826218,
+      "tracking": {
+        "speed_rms_3_to_8": 0.12085950085212936,
+        "speed_rms_7_to_8": 0.05041978930969046,
+        "position_rms_3_to_8_m": 0.3249742509934395,
+        "peak_position_error_m": 0.3855835176469977,
+        "peak_pitch_deg": 12.189832789323727,
+        "peak_total_wheel_torque_Nm": 6.675853512518384,
+        "final_speed_error_m_s": 0.05754864561888473
+      }
+    },
+    {
+      "q_theta": 200.0,
+      "r": 2.0,
+      "K": [
+        -0.6964572834981706,
+        -38.85890785239752,
+        -3.3154628863299958,
+        -5.820108591332617
+      ],
+      "max_closed_loop_pole_magnitude": 0.999530375513007,
+      "tracking": {
+        "speed_rms_3_to_8": 0.13174500436510708,
+        "speed_rms_7_to_8": 0.03779131641263237,
+        "position_rms_3_to_8_m": 0.3603309644173384,
+        "peak_position_error_m": 0.4331135208245058,
+        "peak_pitch_deg": 12.390124012496468,
+        "peak_total_wheel_torque_Nm": 6.469246628315653,
+        "final_speed_error_m_s": 0.04826722048695897
+      }
+    },
+    {
+      "q_theta": 200.0,
+      "r": 4.0,
+      "K": [
+        -0.4926668875840374,
+        -37.154332899754316,
+        -2.6640776858342408,
+        -5.563309046033275
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995938563029073,
+      "tracking": {
+        "speed_rms_3_to_8": 0.14303912554970385,
+        "speed_rms_7_to_8": 0.01895610479138993,
+        "position_rms_3_to_8_m": 0.3954409888586549,
+        "peak_position_error_m": 0.49097722059046944,
+        "peak_pitch_deg": 12.514830531424904,
+        "peak_total_wheel_torque_Nm": 6.375194783619334,
+        "final_speed_error_m_s": 0.031145135182575556
+      }
+    },
+    {
+      "q_theta": 400.0,
+      "r": 0.25,
+      "K": [
+        -1.960125767226585,
+        -63.556865733252835,
+        -8.169526337018317,
+        -8.400956302774011
+      ],
+      "max_closed_loop_pole_magnitude": 0.999464235172287,
+      "tracking": {
+        "speed_rms_3_to_8": 0.10017738047630988,
+        "speed_rms_7_to_8": 0.04772202621491164,
+        "position_rms_3_to_8_m": 0.287936425877316,
+        "peak_position_error_m": 0.3353640761524952,
+        "peak_pitch_deg": 11.361736264511899,
+        "peak_total_wheel_torque_Nm": 10.464161263172736,
+        "final_speed_error_m_s": 0.05239542780861828
+      }
+    },
+    {
+      "q_theta": 400.0,
+      "r": 0.5,
+      "K": [
+        -1.3889621509683572,
+        -52.73935977010898,
+        -6.01302226990085,
+        -7.284321307526685
+      ],
+      "max_closed_loop_pole_magnitude": 0.9994841123758721,
+      "tracking": {
+        "speed_rms_3_to_8": 0.10820544087834477,
+        "speed_rms_7_to_8": 0.046126411386735,
+        "position_rms_3_to_8_m": 0.30814566895239265,
+        "peak_position_error_m": 0.36081557676999587,
+        "peak_pitch_deg": 11.689367429765335,
+        "peak_total_wheel_torque_Nm": 8.610732731696174,
+        "final_speed_error_m_s": 0.05239817986837525
+      }
+    },
+    {
+      "q_theta": 400.0,
+      "r": 1.0,
+      "K": [
+        -0.9835751685160846,
+        -45.62718695157411,
+        -4.515442450371624,
+        -6.513496380981526
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995152261615701,
+      "tracking": {
+        "speed_rms_3_to_8": 0.11812128462837226,
+        "speed_rms_7_to_8": 0.04117384540086793,
+        "position_rms_3_to_8_m": 0.33424704692814966,
+        "peak_position_error_m": 0.3951727680618564,
+        "peak_pitch_deg": 11.994284720200836,
+        "peak_total_wheel_torque_Nm": 7.406645865982467,
+        "final_speed_error_m_s": 0.049623576482239695
+      }
+    },
+    {
+      "q_theta": 400.0,
+      "r": 2.0,
+      "K": [
+        -0.6961533633348665,
+        -41.13636664477121,
+        -3.4754497222923875,
+        -5.998352086397003
+      ],
+      "max_closed_loop_pole_magnitude": 0.9995578098931931,
+      "tracking": {
+        "speed_rms_3_to_8": 0.1294146752697792,
+        "speed_rms_7_to_8": 0.03081563391994336,
+        "position_rms_3_to_8_m": 0.36497264806026036,
+        "peak_position_error_m": 0.4397303682314746,
+        "peak_pitch_deg": 12.245465432342472,
+        "peak_total_wheel_torque_Nm": 6.671709451572748,
+        "final_speed_error_m_s": 0.0416383546861232
+      }
+    },
+    {
+      "q_theta": 400.0,
+      "r": 4.0,
+      "K": [
+        -0.49254473265693266,
+        -38.40761663595675,
+        -2.7423441366849026,
+        -5.6622747867873695
+      ],
+      "max_closed_loop_pole_magnitude": 0.9996081626453365,
+      "tracking": {
+        "speed_rms_3_to_8": 0.1414208916204251,
+        "speed_rms_7_to_8": 0.015163701651536824,
+        "position_rms_3_to_8_m": 0.39736356823040203,
+        "peak_position_error_m": 0.49558958694123056,
+        "peak_pitch_deg": 12.422118862509969,
+        "peak_total_wheel_torque_Nm": 6.39206707955993,
+        "final_speed_error_m_s": 0.026708277864126773
+      }
+    }
+  ]
+}

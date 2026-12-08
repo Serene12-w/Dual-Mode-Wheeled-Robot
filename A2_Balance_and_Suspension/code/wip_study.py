@@ -43,13 +43,12 @@ def acceleration_reference(acceleration, d):
     return torque, angle
 
 
-def tracking_run(method, k):
+def tracking_run(method, k, dt=0.002):
     """Eight-second nonlinear WIP run, including a 3 N s push at t=2 s."""
     r, mp, mw, iw = (W[x] for x in ("r", "m_p", "m_w", "I_w"))
     d, inertia = (W["poses"]["stand"][x] for x in ("d", "Ip"))
     mass = mw + iw / r**2 + mp
     rotational = inertia + mp * d**2
-    dt = 0.002
     state = np.zeros(4)
     x_ref = integral = 0.0
     rows = []
@@ -85,12 +84,15 @@ def tracking_run(method, k):
         c = derivative(state + dt * b / 2)
         e = derivative(state + dt * c)
         state += dt * (a + 2 * b + 2 * c + e) / 6
-        rows.append([t, speed_ref, state[1], state[2], torque])
+        rows.append([t, speed_ref, state[1], state[2], torque, x_ref - state[0]])
     data = np.asarray(rows)
     error = data[:, 3] - data[:, 1]
+    position_error = data[:, 5]
     rms = lambda values: float(np.sqrt(np.mean(values**2)))
     return dict(speed_rms_3_to_8=rms(error[data[:, 0] >= 3]),
                 speed_rms_7_to_8=rms(error[data[:, 0] >= 7]),
+                position_rms_3_to_8_m=rms(position_error[data[:, 0] >= 3]),
+                peak_position_error_m=float(np.max(np.abs(position_error))),
                 peak_pitch_deg=float(np.rad2deg(np.max(np.abs(data[:, 2])))),
                 peak_total_wheel_torque_Nm=float(np.max(np.abs(data[:, 4]))),
                 final_speed_error_m_s=float(abs(error[-1])))
